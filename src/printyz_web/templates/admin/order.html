@@ -24,11 +24,11 @@ document.querySelectorAll("a.saveas").forEach((a) => a.addEventListener("click",
 </script>
 {% endblock %}
 {% block admin %}
-<h1>הזמנה #{{ o.id }} <span class="muted" style="font-size:.6em">{{ o.ref }}</span> <span class="badge {{ o.status }}">{{ o.status_label }}</span></h1>
+<h1>הזמנה #{{ o.num }} <span class="muted" style="font-size:.6em">{{ o.ref }}</span> <span class="badge {{ o.status }}">{{ o.status_label }}</span></h1>
 <div class="cards" style="align-items:start">
   <div class="card">
     <img src="/admin/orders/{{ o.id }}/preview.png" alt="תצוגת הקליקר" style="width:100%;border-radius:10px;background:#fff">
-    {% set fname = 'printyz-' ~ o.id ~ '-' ~ (o.summary.text or 'clicker') %}
+    {% set fname = 'printyz-' ~ o.num ~ '-' ~ (o.summary.text or 'clicker') %}
     <p><a class="btn primary saveas" href="/admin/orders/{{ o.id }}/bambu.3mf" data-name="{{ fname }}.3mf" data-type="3mf">הורדת קובץ להדפסה (Bambu Studio)</a></p>
     <p class="muted">קובץ 3MF מוכן: פלטה 1 גוף, פלטה 2 כובעים, עם הצבעים והגדרות ההדפסה. נפתח ישירות ב־Bambu Studio. ההכנה הראשונה לוקחת כמה שניות.</p>
     <p><a class="btn saveas" href="/admin/orders/{{ o.id }}/file" data-name="{{ fname }}.printyz-order" data-type="printyz-order">קובץ עריכה (.printyz-order)</a></p>
@@ -78,6 +78,11 @@ document.querySelectorAll("a.saveas").forEach((a) => a.addEventListener("click",
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <label>הערה פנימית / ללקוח <textarea name="admin_note" rows="2">{{ o.admin_note }}</textarea></label>
   <div class="row">{{ act('note', 'שמירת הערה') }}</div>
+</form>
+
+<form method="post" action="/admin/orders/delete" onsubmit="return confirm('למחוק את ההזמנה לצמיתות? הקבצים שלה יימחקו.')" style="margin-top:1.5rem">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="ids" value="{{ o.id }}">
+  <button class="btn" type="submit" style="color:#B3261E;border-color:#B3261E">מחיקת ההזמנה (בדיקה / לא רלוונטית)</button>
 </form>
 
 <h2>היסטוריה</h2>

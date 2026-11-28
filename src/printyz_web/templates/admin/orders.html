@@ -2,18 +2,27 @@
 {% block title %}הזמנות — {{ site }}{% endblock %}
 {% block admin %}
 <h1>הזמנות</h1>
+{% if request.query_params.get('deleted') %}<p class="ok" role="status">נמחקו {{ request.query_params.get('deleted') }} הזמנות. המספור עודכן.</p>{% endif %}
 <div class="row" style="margin-bottom:1rem">
-  <a class="chip" href="/admin">הכול</a>
+  <a class="chip" href="/admin" {% if not status %}aria-current="true"{% endif %}>הכול</a>
   {% for k, v in statuses.items() %}<a class="chip" href="/admin?status={{ k }}" {% if status == k %}aria-current="true"{% endif %}>{{ v }}</a>{% endfor %}
 </div>
 {% if not orders %}<p class="muted">אין הזמנות.</p>{% else %}
+<form method="post" action="/admin/orders/delete" id="del-form">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="row bulk">
+  <label class="check"><input type="checkbox" id="sel-all"> סימון הכול</label>
+  <button class="btn danger" type="submit" id="del-btn" disabled>מחיקת המסומנות</button>
+  <span class="muted small" id="sel-count"></span>
+</div>
 <div style="overflow-x:auto">
 <table class="list">
-<thead><tr><th>#</th><th>תאריך</th><th>לקוח</th><th>קליקר</th><th>מחיר</th><th>סטטוס</th></tr></thead>
+<thead><tr><th style="width:36px"><span class="sr">בחירה</span></th><th>#</th><th>תאריך</th><th>לקוח</th><th>קליקר</th><th>מחיר</th><th>סטטוס</th></tr></thead>
 <tbody>
 {% for o in orders %}
 <tr>
-  <td><a href="/admin/orders/{{ o.id }}">#{{ o.id }}</a></td>
+  <td><input type="checkbox" name="ids" value="{{ o.id }}" class="sel" aria-label="סימון הזמנה {{ o.num }}"></td>
+  <td><a href="/admin/orders/{{ o.id }}">#{{ o.num }}</a></td>
   <td>{{ o.created | int | datetime }}</td>
   <td>{{ o.name }}<br><span class="muted">{{ o.phone }}</span></td>
   <td>"{{ o.summary.text }}" · {{ o.summary.key_count }} מקשים</td>
@@ -22,5 +31,27 @@
 </tr>
 {% endfor %}
 </tbody></table></div>
+</form>
+<style>
+.bulk{margin-bottom:.6rem}
+.btn.danger{background:#B3261E;border-color:#B3261E;color:#fff}
+.btn.danger[disabled]{opacity:.4}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.list input[type=checkbox]{width:20px;height:20px}
+</style>
+<script>
+(function () {
+  const boxes = [...document.querySelectorAll(".sel")], all = document.getElementById("sel-all");
+  const btn = document.getElementById("del-btn"), cnt = document.getElementById("sel-count");
+  const sync = () => { const n = boxes.filter((b) => b.checked).length;
+    btn.disabled = !n; cnt.textContent = n ? `${n} מסומנות` : ""; all.checked = n === boxes.length; };
+  boxes.forEach((b) => b.addEventListener("change", sync));
+  all.addEventListener("change", () => { boxes.forEach((b) => (b.checked = all.checked)); sync(); });
+  document.getElementById("del-form").addEventListener("submit", (e) => {
+    const n = boxes.filter((b) => b.checked).length;
+    if (!confirm(`למחוק ${n} הזמנות לצמיתות? הקבצים שלהן יימחקו, והמספור של שאר ההזמנות יתעדכן.`)) e.preventDefault();
+  });
+})();
+</script>
 {% endif %}
 {% endblock %}

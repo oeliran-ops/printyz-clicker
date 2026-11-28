@@ -95,21 +95,32 @@ class DB:
             oid = cur.lastrowid
         return self.order(oid)
 
+    # "num" is the order's position among the orders that exist (oldest = 1). Deleting test or rejected
+    # orders therefore renumbers the rest: the shop's numbering never remembers removed orders.
+    _NUMBERED = "SELECT *, ROW_NUMBER() OVER (ORDER BY created, id) AS num FROM orders"
+
     def order(self, oid: int) -> dict | None:
         with self.conn() as c:
-            r = c.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+            r = c.execute(f"SELECT * FROM ({self._NUMBERED}) WHERE id=?", (oid,)).fetchone()
         return _order_row(r)
 
     def order_by_token(self, token: str) -> dict | None:
         with self.conn() as c:
-            r = c.execute("SELECT * FROM orders WHERE token=?", (token,)).fetchone()
+            r = c.execute(f"SELECT * FROM ({self._NUMBERED}) WHERE token=?", (token,)).fetchone()
         return _order_row(r)
 
     def orders(self, status: str | None = None) -> list[dict]:
-        q = "SELECT * FROM orders" + (" WHERE status=?" if status else "") + " ORDER BY created DESC"
+        q = f"SELECT * FROM ({self._NUMBERED})" + (" WHERE status=?" if status else "") + " ORDER BY created DESC, id DESC"
         with self.conn() as c:
             rows = c.execute(q, (status,) if status else ()).fetchall()
         return [_order_row(r) for r in rows]
+
+    def delete_orders(self, ids: list[int]) -> int:
+        if not ids:
+            return 0
+        with self.conn() as c:
+            cur = c.execute(f"DELETE FROM orders WHERE id IN ({','.join('?' * len(ids))})", tuple(ids))
+            return cur.rowcount
 
     def update_order(self, oid: int, *, status: str | None = None, note: str = "", **fields) -> dict:
         o = self.order(oid)

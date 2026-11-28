@@ -254,3 +254,23 @@ def test_customer_never_sees_the_internal_order_count(client):
     assert o["ref"] in page and f"#{o['id']}" not in page
     cust = [m for m in notify.OUTBOX if m["to"] == CUSTOMER["email"]][0]
     assert o["ref"] in cust["subject"] and f"#{o['id']}" not in cust["subject"] + cust["body"] + cust["html"]
+
+
+def test_admin_deletes_orders_and_renumbers(client):
+    db = client.app.state.db
+    tok = lambda r: r.json()["track_url"].rsplit("/", 1)[1]           # noqa: E731
+    made = [db.order_by_token(tok(client.post("/api/orders", json={"design": DESIGN, "customer": CUSTOMER})))
+            for _ in range(3)]
+    before = {o["id"]: o["num"] for o in db.orders()}
+    csrf, _ = login(client)
+    assert client.post("/admin/orders/delete", data={"ids": [str(made[0]["id"])]}).status_code == 400   # CSRF
+    gone = [made[0]["id"], made[1]["id"]]
+    r = client.post("/admin/orders/delete", data={"csrf": csrf, "ids": [str(i) for i in gone]}, follow_redirects=False)
+    assert r.status_code == 303
+    assert db.order(gone[0]) is None and db.order(gone[1]) is None
+    assert not (client.settings.data_dir / "orders" / f"order-{gone[0]}.printyz-order").exists()
+    nums = [o["num"] for o in sorted(db.orders(), key=lambda o: o["created"])]
+    assert nums == list(range(1, len(nums) + 1))                       # numbering has no gaps
+    assert db.order(made[2]["id"])["num"] == before[made[2]["id"]] - 2
+    assert client.get(made[2]["token"] and f"/order/{made[2]['token']}").status_code == 200
+    assert client.get(f"/order/{made[0]['token']}").status_code == 404

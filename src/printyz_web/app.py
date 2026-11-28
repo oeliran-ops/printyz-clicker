@@ -179,13 +179,13 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         tmp.rename(order_file)
         admin_url = f"{s.base_url}/admin/orders/{o['id']}"
         txt = o["summary"].get("text", "")
-        notify.whatsapp_owner(s, f"🛎 הזמנה חדשה #{o['id']} מ־{name}: קליקר \"{txt}\" ₪{o['price']:g}\n{admin_url}")
+        notify.whatsapp_owner(s, f"🛎 הזמנה חדשה #{o['num']} מ־{name}: קליקר \"{txt}\" ₪{o['price']:g}\n{admin_url}")
         background.add_task(order_emails, o, c.get("marketing"))      # after the reply: the customer never waits
         return {"ref": o["ref"], "track_url": f"/order/{o['token']}"}
 
     def bambu_name(o: dict) -> str:
         t = "".join(ch for ch in o["summary"].get("text", "") if ch.isalnum())[:20] or "clicker"
-        return f"printyz-{o['id']}-{t}.3mf"
+        return f"printyz-{o['num']}-{t}.3mf"
 
     async def order_emails(o: dict, marketing) -> None:
         """Owner: picture + ready-to-print Bambu Studio 3MF + editable order file. Customer: picture + tracking."""
@@ -217,14 +217,14 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                 note = "מצורף קובץ <b>מוכן להדפסה ב־Bambu Studio</b> (.3mf: פלטה 1 גוף, פלטה 2 כובעים) וקובץ עריכה לתוכנה במחשב."
             except Exception:  # noqa: BLE001 - the order must still reach the owner
                 note = "את קובץ ההדפסה מורידים מדף ההזמנה בניהול. מצורף קובץ העריכה לתוכנה במחשב."
-            atts.append((order_file.name, order_file.read_bytes(), "application/zip"))
-            body = (f"<h2 style='margin:0'>הזמנה חדשה #{o['id']} ({o['ref']}) — ₪{o['price']:g}</h2>{img}"
+            atts.append((bambu_name(o)[:-4] + ".printyz-order", order_file.read_bytes(), "application/zip"))
+            body = (f"<h2 style='margin:0'>הזמנה חדשה #{o['num']} ({o['ref']}) — ₪{o['price']:g}</h2>{img}"
                     f"<p><b>קליקר:</b> \"{txt}\" · {o['summary'].get('key_count', '')} מקשים<br><b>צבעים:</b> {colours}<br>"
                     f"<b>לקוח:</b> {e['name']} · {e['phone']} · {e['email']}<br><b>הערות:</b> {e['notes']}<br>"
                     f"<b>דיוור:</b> {'כן' if marketing else 'לא'}</p><p>{note}</p>"
                     + btn.format(u=admin_url, t="לאישור ההזמנה"))
-            notify.send_email(s, s.owner_email, f"הזמנה חדשה #{o['id']} — {o['summary'].get('text', '')} — ₪{o['price']:g}",
-                              f"הזמנה חדשה #{o['id']} מ־{o['name']} ({o['phone']}, {o['email']}).\n"
+            notify.send_email(s, s.owner_email, f"הזמנה חדשה #{o['num']} — {o['summary'].get('text', '')} — ₪{o['price']:g}",
+                              f"הזמנה חדשה #{o['num']} מ־{o['name']} ({o['phone']}, {o['email']}).\n"
                               f"טקסט: {o['summary'].get('text', '')}\nמחיר: ₪{o['price']:g}\nלאישור: {admin_url}\n",
                               html=wrap.format(body), attachments=atts, inline=[("preview", preview, "image/png")])
         body = (f"<h2 style='margin:0'>קיבלנו את ההזמנה שלך {o['ref']}</h2><p>שלום {e['name']},</p>{img}"
@@ -293,9 +293,10 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
     def admin_order_file(request: Request, oid: int):
         require_admin(request)
         f = s.data_dir / "orders" / f"order-{oid}.printyz-order"
-        if not f.exists():
+        o = db.order(oid)
+        if not f.exists() or not o:
             raise HTTPException(404)
-        return FileResponse(f, filename=f.name, media_type="application/zip")
+        return FileResponse(f, filename=bambu_name(o)[:-4] + ".printyz-order", media_type="application/zip")
 
     @app.get("/admin/orders/{oid}/bambu.3mf")
     async def admin_order_bambu(request: Request, oid: int):
@@ -306,7 +307,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         f = s.data_dir / "orders" / f"order-{oid}_bambu.3mf"
         if not f.exists():
             await in_pool(engine.export_bambu, o["project"], str(f))
-        name = f"printyz-{oid}-{''.join(ch for ch in o['summary'].get('text', '') if ch.isalnum())[:20] or 'clicker'}.3mf"
+        name = bambu_name(o)
         return FileResponse(f, filename=name, media_type="application/vnd.ms-package.3dmanufacturing-3dmodel+xml")
 
     @app.get("/admin/orders/{oid}/preview.png")
@@ -339,6 +340,19 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         if msg:
             notify.send_email(s, o["email"], f"עדכון להזמנה {o['ref']}: {STATUSES.get(o['status'])} — {s.site_name}",
                               msg + f"\n\n{s.site_name}")
+
+    @app.post("/admin/orders/delete")
+    async def admin_delete_orders(request: Request):
+        """Delete selected orders (tests, rejected...) with their files. The others are renumbered."""
+        require_admin(request)
+        form = await request.form()
+        check_csrf(request, form.get("csrf", ""))
+        ids = [int(v) for v in form.getlist("ids") if str(v).isdigit()]
+        n = db.delete_orders(ids)
+        for oid in ids:
+            for f in (f"order-{oid}.printyz-order", f"order-{oid}_bambu.3mf"):
+                (s.data_dir / "orders" / f).unlink(missing_ok=True)
+        return RedirectResponse(f"/admin?deleted={n}", 303)
 
     @app.post("/admin/orders/{oid}")
     def admin_order_action(request: Request, oid: int, action: str = Form(...), csrf: str = Form(""),
