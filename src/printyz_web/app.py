@@ -254,6 +254,18 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
             raise HTTPException(404)
         return FileResponse(f, filename=f.name, media_type="application/zip")
 
+    @app.get("/admin/orders/{oid}/bambu.3mf")
+    async def admin_order_bambu(request: Request, oid: int):
+        require_admin(request)
+        o = db.order(oid)
+        if not o:
+            raise HTTPException(404)
+        f = s.data_dir / "orders" / f"order-{oid}_bambu.3mf"
+        if not f.exists():
+            await in_pool(engine.export_bambu, o["project"], str(f))
+        name = f"printyz-{oid}-{''.join(ch for ch in o['summary'].get('text', '') if ch.isalnum())[:20] or 'clicker'}.3mf"
+        return FileResponse(f, filename=name, media_type="application/vnd.ms-package.3dmanufacturing-3dmodel+xml")
+
     @app.get("/admin/orders/{oid}/preview.png")
     def admin_order_preview(request: Request, oid: int):
         require_admin(request)

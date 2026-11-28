@@ -1,12 +1,39 @@
 {% extends "admin/_base.html" %}
-{% block title %}הזמנה #{{ o.id }} — {{ site }}{% endblock %}
+{% block title %}הזמנה #{{ o.id }} — {{ site }}<script>
+// "Save as": choose the file name and the folder (Chrome / Edge). Other browsers download normally.
+document.querySelectorAll("a.saveas").forEach((a) => a.addEventListener("click", async (ev) => {
+  if (!window.showSaveFilePicker) return;
+  ev.preventDefault();
+  const label = a.textContent;
+  try {
+    const handle = await showSaveFilePicker({ suggestedName: a.dataset.name,
+      types: [{ description: a.dataset.type === "3mf" ? "Bambu Studio 3MF" : "PRINTYZ order",
+                accept: { "application/octet-stream": ["." + a.dataset.type] } }] });
+    a.textContent = "מכין את הקובץ…";
+    const r = await fetch(a.href);
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const w = await handle.createWritable();
+    await w.write(await r.blob()); await w.close();
+    a.textContent = "✓ נשמר";
+    setTimeout(() => { a.textContent = label; }, 2500);
+  } catch (e) {
+    a.textContent = label;
+    if (e.name !== "AbortError") alert("השמירה נכשלה: " + e.message);
+  }
+}));
+</script>
+{% endblock %}
 {% block admin %}
 <h1>הזמנה #{{ o.id }} <span class="badge {{ o.status }}">{{ o.status_label }}</span></h1>
 <div class="cards" style="align-items:start">
   <div class="card">
     <img src="/admin/orders/{{ o.id }}/preview.png" alt="תצוגת הקליקר" style="width:100%;border-radius:10px;background:#fff">
-    <p><a class="btn" href="/admin/orders/{{ o.id }}/file">הורדת קובץ הזמנה (.printyz-order)</a></p>
-    <p class="muted">פותחים את הקובץ בתוכנת PRINTYZ Studio במחשב ומייצאים ל־Bambu Studio.</p>
+    {% set fname = 'printyz-' ~ o.id ~ '-' ~ (o.summary.text or 'clicker') %}
+    <p><a class="btn primary saveas" href="/admin/orders/{{ o.id }}/bambu.3mf" data-name="{{ fname }}.3mf" data-type="3mf">הורדת קובץ להדפסה (Bambu Studio)</a></p>
+    <p class="muted">קובץ 3MF מוכן: פלטה 1 גוף, פלטה 2 כובעים, עם הצבעים והגדרות ההדפסה. נפתח ישירות ב־Bambu Studio. ההכנה הראשונה לוקחת כמה שניות.</p>
+    <p><a class="btn saveas" href="/admin/orders/{{ o.id }}/file" data-name="{{ fname }}.printyz-order" data-type="printyz-order">קובץ עריכה (.printyz-order)</a></p>
+    <p class="muted small">בכרום / אדג' במחשב נפתח חלון "שמירה בשם" לבחירת שם ותיקייה.</p>
+    <p class="muted">לפתיחה ועריכה בתוכנת PRINTYZ Studio במחשב (קובץ ← פתיחה).</p>
   </div>
   <div class="card prose">
     <p><strong>לקוח:</strong> {{ o.name }}</p>
@@ -55,4 +82,27 @@
 
 <h2>היסטוריה</h2>
 <ul class="timeline">{% for h in o.history %}<li class="on">{{ h.t | int | datetime }} — {{ statuses.get(h.status, h.status) }}{% if h.note %} · {{ h.note }}{% endif %}</li>{% endfor %}</ul>
+<script>
+// "Save as": choose the file name and the folder (Chrome / Edge). Other browsers download normally.
+document.querySelectorAll("a.saveas").forEach((a) => a.addEventListener("click", async (ev) => {
+  if (!window.showSaveFilePicker) return;
+  ev.preventDefault();
+  const label = a.textContent;
+  try {
+    const handle = await showSaveFilePicker({ suggestedName: a.dataset.name,
+      types: [{ description: a.dataset.type === "3mf" ? "Bambu Studio 3MF" : "PRINTYZ order",
+                accept: { "application/octet-stream": ["." + a.dataset.type] } }] });
+    a.textContent = "מכין את הקובץ…";
+    const r = await fetch(a.href);
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const w = await handle.createWritable();
+    await w.write(await r.blob()); await w.close();
+    a.textContent = "✓ נשמר";
+    setTimeout(() => { a.textContent = label; }, 2500);
+  } catch (e) {
+    a.textContent = label;
+    if (e.name !== "AbortError") alert("השמירה נכשלה: " + e.message);
+  }
+}));
+</script>
 {% endblock %}

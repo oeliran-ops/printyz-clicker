@@ -197,3 +197,16 @@ def test_admin_test_email_reports_errors(client, monkeypatch):
     monkeypatch.setattr(notify, "deliver", lambda st, to, subj, body, *a, **k: sent.append(to))
     r = client.post("/admin/test-email", data={"csrf": csrf})
     assert sent == ["owner@example.com"] and "מייל בדיקה נשלח" in r.text
+
+
+def test_admin_downloads_bambu_project(client):
+    r = client.post("/api/orders", json={"design": DESIGN, "customer": CUSTOMER})
+    oid = r.json()["id"]
+    login(client)
+    f = client.get(f"/admin/orders/{oid}/bambu.3mf")
+    assert f.status_code == 200 and ".3mf" in f.headers["content-disposition"]
+    import io
+    with zipfile.ZipFile(io.BytesIO(f.content)) as z:
+        names = z.namelist()
+        assert "3D/3dmodel.model" in names and "Metadata/project_settings.config" in names
+        assert "Metadata/model_settings.config" in names

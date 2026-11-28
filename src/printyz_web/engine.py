@@ -136,3 +136,25 @@ def make_order_file(data: dict, policy_d: dict, pricing_d: dict, customer: dict,
     write_order(Path(path), p, res, policy, customer)
     return {"errors": [], "project": p.to_dict(), "summary": order_summary(p, policy), "price": total,
             "price_lines": lines}
+
+
+def export_bambu(project_d: dict, out_path: str, plates: int = 2) -> str:
+    """Bambu Studio project (.3mf) for an order, built from the saved project - the same export as the
+    desktop studio. Returns the written path."""
+    import shutil
+    import tempfile
+
+    from printyz_clicker.export.exporter import export_all
+    from printyz_clicker.geometry.builder import build_project
+    from printyz_clicker.validation.checks import validate
+
+    p = Project.from_dict(project_d)
+    res = build_project(p, fonts(), include_switches=False)
+    if not res.ok:
+        raise RuntimeError("; ".join(res.errors))
+    rep = validate(res)
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = export_all(res, rep, Path(tmp), formats=("3mf",), name="order", overwrite=True, plates=plates)
+        src = next((folder / "Exports").glob("*_bambu.3mf"))
+        shutil.copyfile(src, out_path)
+    return out_path
