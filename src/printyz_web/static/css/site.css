@@ -47,7 +47,7 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
 /* ---------------- configurator ---------------- */
 .cfg{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
 .cfg>*{min-width:0}
-.cfg{--vv:max(240px,42vh)}
+.cfg{--vv:max(220px,36vh)}
 .cfg.ordering{--vv:max(150px,22vh)}
 .viewer{position:sticky;top:60px;height:var(--vv);transition:height .2s;background:linear-gradient(#EEF2F7,#FBFBFC);border-bottom:1px solid var(--line);z-index:5}
 .viewer canvas{width:100%;height:100%;display:block;touch-action:none}
@@ -55,10 +55,19 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
 .viewer .busy.on{display:block}
 .viewer .views{position:absolute;inset-inline-end:10px;bottom:10px;display:flex;gap:6px}
 .viewer .views button{min-height:34px;padding:4px 10px;font-size:13px}
-.panel{padding:12px 16px 120px}
-.steps{display:flex;gap:6px;overflow-x:auto;padding:10px 0;position:sticky;top:calc(60px + var(--vv));background:var(--bg);z-index:4;scrollbar-width:none}
-.steps button{white-space:nowrap;border-radius:999px;padding:8px 14px;min-height:40px}
-.steps button[aria-selected=true]{background:var(--accent-soft);border-color:var(--accent);color:#6B3D00}
+.panel{padding:12px 14px 120px}
+/* category rail (like the desktop studio): icon + label, on the side of the settings */
+.cfg{grid-template-columns:72px minmax(0,1fr);grid-template-areas:"viewer viewer" "rail panel"}
+.viewer{grid-area:viewer}
+.panel{grid-area:panel}
+.rail{grid-area:rail;display:flex;flex-direction:column;gap:2px;padding:6px 5px;background:var(--brand-dark);
+  position:sticky;top:calc(60px + var(--vv));align-self:start;max-height:calc(100vh - 60px - var(--vv) - 76px);overflow-y:auto;scrollbar-width:none;z-index:4}
+.rail-btn{display:flex;flex-direction:column;align-items:center;gap:3px;border:0;background:transparent;color:#D9D9D9;
+  font:inherit;font-size:11.5px;font-weight:600;padding:5px 2px;border-radius:10px;cursor:pointer;min-height:46px;line-height:1.2}
+.rail-btn svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.rail-btn:hover{background:#1d1d1d;color:#fff}
+.rail-btn[aria-selected=true]{background:var(--accent);color:var(--accent-ink)}
+.rail-btn[hidden]{display:none}
 .step{display:none}
 .step.on{display:block}
 .step h2{font-size:18px;margin:8px 0 10px}
@@ -101,12 +110,14 @@ input[type=text],input[type=email],input[type=tel],input[type=number],input[type
 .badge.paid,.badge.in_production{background:#E7F5EC;color:var(--ok)} .badge.rejected,.badge.cancelled{background:#FDECEA;color:var(--err)}
 table.list{width:100%;border-collapse:collapse;background:var(--panel);border-radius:var(--radius);overflow:hidden}
 table.list th,table.list td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:start;vertical-align:top}
-@media (max-width:899px){html{scroll-padding-top:calc(130px + var(--vv,42vh));scroll-padding-bottom:96px}}
+@media (max-width:899px){html{scroll-padding-top:calc(76px + var(--vv,42vh));scroll-padding-bottom:96px}}
 @media (min-width:900px){
-  .cfg{grid-template-columns:minmax(0,1.35fr) minmax(380px,1fr);align-items:start}
-  .viewer{height:calc(100vh - 60px - 70px);border-bottom:none;border-inline-end:1px solid var(--line)}
-  .steps{top:0}
-  .panel{padding-bottom:100px;max-height:calc(100vh - 60px - 70px);overflow:auto}
+  .cfg{grid-template-columns:92px minmax(360px,1fr) minmax(0,1.35fr);grid-template-areas:"rail panel viewer";align-items:start}
+  .viewer{height:calc(100vh - 60px - 70px);border-bottom:none;border-inline-start:1px solid var(--line)}
+  .rail{top:60px;height:calc(100vh - 60px - 70px);max-height:none;padding:10px 8px;gap:6px}
+  .rail-btn{font-size:13px;min-height:64px}
+  .rail-btn svg{width:26px;height:26px}
+  .panel{padding:16px 20px 100px;max-height:calc(100vh - 60px - 70px);overflow:auto}
 }
 
 .viewer .views button[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent);color:#6B3D00}

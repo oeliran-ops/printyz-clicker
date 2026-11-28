@@ -322,6 +322,7 @@ async function init() {
   ["body", "cap", "legend"].forEach((w) => swatches($(`#c-${w}`), w));
 
   $("#keychain-box").hidden = !cfg.keychain;
+  $("#tab-keychain").hidden = !cfg.keychain;
   const kcPrice = cfg.pricing.keychain_extra ? ` (+₪${cfg.pricing.keychain_extra})` : "";
   optionGroup($("#kc"), ["off", "on"], state.keychain.enabled ? "on" : "off",
     (v) => { state.keychain.enabled = v === "on"; $("#kc-opts").hidden = v !== "on"; update(); },
