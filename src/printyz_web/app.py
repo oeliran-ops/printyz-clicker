@@ -322,7 +322,10 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
     @app.get("/admin/settings", response_class=HTMLResponse)
     def admin_settings(request: Request):
         require_admin(request)
+        from .palette import STANDARD_PALETTE
+
         return admin_page(request, "admin/settings.html", pol=policy(), pr=PricingRules.from_dict(pricing()),
+                          palette=STANDARD_PALETTE,
                           contact=db.get("contact", {}), fonts=engine.fonts().customer_fonts())
 
     @app.post("/admin/settings/palette")
@@ -358,6 +361,8 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         for k in ("default_body", "default_cap", "default_legend"):
             if form.get(k) in stock_hex:
                 setattr(pol, k, form[k])
+            elif stock_hex and getattr(pol, k).upper() not in {h.upper() for h in stock_hex}:
+                setattr(pol, k, stock_hex[0])       # never default to a colour that is out of stock
         pol.shop_name = form.get("shop_name", pol.shop_name)[:60]
         db.put("policy", pol.to_dict())
         pr = PricingRules.from_dict({k: form.get(f"price_{k}", v) for k, v in PricingRules().to_dict().items()})

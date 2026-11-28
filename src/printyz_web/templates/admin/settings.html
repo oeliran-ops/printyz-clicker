@@ -7,25 +7,41 @@
             'keycap_styles': {'standard':'רגיל','low_profile':'נמוך','thocky':'עבה'},
             'layouts': {'row':'שורה','column':'עמודה','grid':'רשת','wasd':'WASD','arrows':'חצים'},
             'legend_modes': {'flush':'שטוח צבעוני','raised':'בולט','engraved':'חרוט'}} %}
-{% if request.query_params.get('palette') %}<p class="ok" role="status">נוספו {{ request.query_params.get('palette') }} צבעים. סמנו "במלאי" רק את מה שיש לכם בפועל.</p>{% endif %}
-<form class="adm-form" method="post" action="/admin/settings/palette" style="margin-bottom:1rem">
-  <input type="hidden" name="csrf" value="{{ csrf }}">
-  <div class="row"><button class="btn" type="submit">הוספת כל 16 צבעי הפלטה הסטנדרטית</button>
-  <span class="muted">לבן, אפור, שחור, אדום, כתום, צהוב, ירוק, טורקיז, כחול, סגול, ורוד, חום, בז', כסוף ועוד. צבעים קיימים לא משתנים.</span></div>
-</form>
-<form class="adm-form" method="post">
+{% if request.query_params.get('palette') %}<p class="ok" role="status">נוספו {{ request.query_params.get('palette') }} צבעים.</p>{% endif %}
+<form class="adm-form" method="post" id="settings-form">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <fieldset><legend>צבעי פילמנט (מלאי)</legend>
+  <p class="muted">לחיצה על עיגול הצבע מסמנת אם הוא <strong>במלאי</strong> (מוצג ללקוחות). צבע שאינו במלאי נשמר אבל לא מוצג. לא לשכוח <strong>שמירה</strong> בתחתית העמוד.</p>
+  <div class="cgrid" id="cgrid">
   {% for c in pol.colors %}
-  <div class="row">
-    <input type="color" name="color_hex" value="{{ c.hex }}" aria-label="צבע">
-    <input type="text" name="color_name" value="{{ c.name }}" aria-label="שם הצבע">
-    <label class="check"><input type="checkbox" name="color_stock" value="{{ loop.index0 }}" {% if c.in_stock %}checked{% endif %}> במלאי</label>
-  </div>
+    <div class="ccard{% if not c.in_stock %} off{% endif %}">
+      <button type="button" class="cdot" style="background:{{ c.hex }}" aria-pressed="{{ 'true' if c.in_stock else 'false' }}" aria-label="{{ c.name }} — במלאי"></button>
+      <input type="text" name="color_name" value="{{ c.name }}" aria-label="שם הצבע" maxlength="40">
+      <div class="crow">
+        <input type="color" name="color_hex" value="{{ c.hex }}" aria-label="גוון">
+        <label class="cstock"><input type="checkbox" name="color_stock" value="{{ loop.index0 }}" {% if c.in_stock %}checked{% endif %}> במלאי</label>
+        <button type="button" class="cdel" aria-label="מחיקת הצבע {{ c.name }}" title="מחיקה">✕</button>
+      </div>
+    </div>
   {% endfor %}
-  <p class="muted">למחיקת צבע: מחקו את השם שלו ושמרו.</p>
-  <div class="row"><input type="color" name="new_color_hex" value="#9AA0A6" aria-label="צבע חדש">
-    <input type="text" name="new_color_name" placeholder="שם צבע חדש" aria-label="שם צבע חדש"></div>
+  </div>
+
+  <div class="fan">
+    <strong>הוספה מהירה:</strong> לחיצה על צבע מוסיפה אותו לרשימה
+    <div class="fan-row" id="fan">
+    {% for name, hex in palette %}<button type="button" class="fdot" style="background:{{ hex }}" data-hex="{{ hex }}" data-name="{{ name }}" title="{{ name }}" aria-label="הוספת {{ name }}"></button>{% endfor %}
+    </div>
+    <div class="row">
+      <input type="color" id="custom-hex" value="#FF8A00" aria-label="צבע אחר">
+      <input type="text" id="custom-name" placeholder="שם לצבע אחר (למשל: כתום מט)" aria-label="שם לצבע אחר" maxlength="40">
+      <button type="button" class="btn" id="custom-add">הוספת צבע אחר</button>
+    </div>
+    <div class="row">
+      <button type="button" class="btn" id="add-all">הוספת כל 16 צבעי הפלטה</button>
+      <button type="button" class="btn" id="all-on">הכול במלאי</button>
+      <button type="button" class="btn" id="all-off">הכול לא במלאי</button>
+    </div>
+  </div>
   {% for k, lab in (('default_body','ברירת מחדל לגוף'),('default_cap','ברירת מחדל לכובעים'),('default_legend','ברירת מחדל לאותיות')) %}
   <label>{{ lab }} <select name="{{ k }}">{% for c in pol.stock_colors() %}<option value="{{ c.hex }}" {% if c.hex|upper == pol[k]|upper %}selected{% endif %}>{{ c.name }}</option>{% endfor %}</select></label>
   {% endfor %}
@@ -56,6 +72,75 @@
   {% endfor %}
   <label>אודות (דף הבית) <textarea name="contact_about" rows="3">{{ contact.get('about', '') }}</textarea></label>
 </fieldset>
-<button class="btn primary" type="submit">שמירה</button>
+<div class="savebar"><button class="btn primary" type="submit">שמירה</button></div>
 </form>
+<template id="card-tpl">
+  <div class="ccard">
+    <button type="button" class="cdot" aria-pressed="true"></button>
+    <input type="text" name="color_name" aria-label="שם הצבע" maxlength="40">
+    <div class="crow">
+      <input type="color" name="color_hex" aria-label="גוון">
+      <label class="cstock"><input type="checkbox" name="color_stock" checked> במלאי</label>
+      <button type="button" class="cdel" title="מחיקה" aria-label="מחיקת הצבע">✕</button>
+    </div>
+  </div>
+</template>
+<style>
+.cgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin:.5rem 0 1rem}
+.ccard{border:1px solid #e2e5ea;border-radius:12px;padding:10px;display:grid;gap:6px;justify-items:center;background:#fff}
+.ccard.off{opacity:.45}
+.ccard.flash{outline:3px solid #FFAA33}
+.cdot{width:64px;height:64px;border-radius:50%;border:2px solid #d5dae1;cursor:pointer;box-shadow:inset 0 0 0 3px rgba(255,255,255,.6)}
+.cdot[aria-pressed=true]{border:3px solid #FFAA33}
+.ccard input[type=text]{width:100%;text-align:center;padding:.35rem;border:1px solid #c9ced6;border-radius:8px;font:inherit}
+.crow{display:flex;align-items:center;gap:8px}
+.crow input[type=color]{width:34px;height:30px;padding:0;border:1px solid #c9ced6;border-radius:6px;background:none}
+.cstock{display:flex;align-items:center;gap:4px;font-size:.9rem}
+.cdel{border:none;background:none;color:#B3261E;font-size:1.1rem;cursor:pointer;padding:4px}
+.fan{border-top:1px dashed #e2e5ea;padding-top:.8rem;display:grid;gap:.6rem}
+.fan-row{display:flex;flex-wrap:wrap;gap:8px}
+.fdot{width:38px;height:38px;border-radius:50%;border:1px solid #c9ced6;cursor:pointer}
+.fdot:hover{transform:scale(1.12)}
+.savebar{position:sticky;bottom:0;background:#F6F7F9;padding:10px 0;border-top:1px solid #e2e5ea}
+</style>
+<script>
+(function () {
+  const grid = document.getElementById("cgrid"), tpl = document.getElementById("card-tpl");
+  const sync = (card) => {
+    const on = card.querySelector("input[name=color_stock]").checked;
+    card.classList.toggle("off", !on);
+    card.querySelector(".cdot").setAttribute("aria-pressed", String(on));
+    card.querySelector(".cdot").style.background = card.querySelector("input[name=color_hex]").value;
+  };
+  const wire = (card) => {
+    card.querySelector(".cdot").addEventListener("click", () => {
+      const cb = card.querySelector("input[name=color_stock]"); cb.checked = !cb.checked; sync(card); });
+    card.querySelector("input[name=color_stock]").addEventListener("change", () => sync(card));
+    card.querySelector("input[name=color_hex]").addEventListener("input", () => sync(card));
+    card.querySelector(".cdel").addEventListener("click", () => card.remove());
+  };
+  const find = (hex) => [...grid.querySelectorAll("input[name=color_hex]")].find((i) => i.value.toUpperCase() === hex.toUpperCase());
+  const add = (hex, name) => {
+    const have = find(hex);
+    if (have) { const c = have.closest(".ccard"); c.classList.add("flash"); c.scrollIntoView({ block: "nearest" });
+      setTimeout(() => c.classList.remove("flash"), 900); return; }
+    const card = tpl.content.firstElementChild.cloneNode(true);
+    card.querySelector("input[name=color_hex]").value = hex.toLowerCase();
+    card.querySelector("input[name=color_name]").value = name;
+    grid.append(card); wire(card); sync(card);
+  };
+  grid.querySelectorAll(".ccard").forEach(wire);
+  document.querySelectorAll(".fdot").forEach((b) => b.addEventListener("click", () => add(b.dataset.hex, b.dataset.name)));
+  document.getElementById("add-all").addEventListener("click", () => document.querySelectorAll(".fdot").forEach((b) => add(b.dataset.hex, b.dataset.name)));
+  document.getElementById("custom-add").addEventListener("click", () => {
+    const n = document.getElementById("custom-name"); if (!n.value.trim()) { n.focus(); return; }
+    add(document.getElementById("custom-hex").value, n.value.trim()); n.value = ""; });
+  const all = (on) => grid.querySelectorAll(".ccard").forEach((c) => { c.querySelector("input[name=color_stock]").checked = on; sync(c); });
+  document.getElementById("all-on").addEventListener("click", () => all(true));
+  document.getElementById("all-off").addEventListener("click", () => all(false));
+  document.getElementById("settings-form").addEventListener("submit", () => {   // stock flags carry the card index
+    grid.querySelectorAll(".ccard").forEach((c, i) => { c.querySelector("input[name=color_stock]").value = String(i); });
+  });
+})();
+</script>
 {% endblock %}
