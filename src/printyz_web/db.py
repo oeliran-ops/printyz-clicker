@@ -181,4 +181,11 @@ def _order_row(r) -> dict | None:
     for k in ("summary", "project", "price_breakdown", "history"):
         d[k] = json.loads(d[k])
     d["status_label"] = STATUSES.get(d["status"], d["status"])
+    d["ref"] = order_ref(d["token"])
     return d
+
+
+def order_ref(token: str) -> str:
+    """The order number customers see, e.g. PZ-7K3QX9. Random (from the private token), so it never reveals
+    how many orders the shop has; the sequential id stays internal to the admin."""
+    return "PZ-" + "".join(ch for ch in token if ch.isalnum())[:6].upper()

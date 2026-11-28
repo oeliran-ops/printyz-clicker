@@ -25,16 +25,16 @@ const state = {
 let pickedSymbol = null;
 let lastPreview = null;
 
-// The customer's design is kept in this browser (localStorage) so it survives visiting other pages,
-// refreshing or closing the tab. Everything is validated against the shop's current options on load.
+// The customer's design is kept for this visit only (sessionStorage, per browser tab): it survives moving
+// between pages of the site, but a new visit to the link - or the link sent to someone else - starts fresh. Everything is validated against the shop's current options on load.
 const STORE = "printyz.clicker.design.v1";
 let currentStep = "text";
 function saveDesign() {
-  try { localStorage.setItem(STORE, JSON.stringify({ ...state, step: currentStep, t: Date.now() })); } catch (e) { /* private mode */ }
+  try { sessionStorage.setItem(STORE, JSON.stringify({ ...state, step: currentStep, t: Date.now() })); } catch (e) { /* private mode */ }
 }
 function loadDesign() {
   try {
-    const d = JSON.parse(localStorage.getItem(STORE) || "null");
+    const d = JSON.parse(sessionStorage.getItem(STORE) || "null");
     if (!d || Date.now() - (d.t || 0) > 60 * 24 * 3600 * 1000) return null;   // forget after 60 days
     return d;
   } catch (e) { return null; }
@@ -290,6 +290,7 @@ $("#order-form").addEventListener("submit", async (ev) => {
         notes: f.notes.value, marketing: f.marketing.checked, terms: f.terms.checked } }) });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || "שגיאה");
+    try { sessionStorage.removeItem(STORE); } catch (e) { /* ignore */ }   // ordered: next design starts fresh
     location.href = data.track_url;
   } catch (e) {
     showMessages([String(e.message || e)], []);
@@ -366,7 +367,7 @@ async function init() {
   $("#cols").addEventListener("change", (e) => { state.layout.cols = +e.target.value; update(); });
   $("#reset-design").addEventListener("click", () => {
     if (!confirm("להתחיל עיצוב חדש? העיצוב הנוכחי יימחק.")) return;
-    try { localStorage.removeItem(STORE); } catch (e) { /* ignore */ }
+    try { sessionStorage.removeItem(STORE); } catch (e) { /* ignore */ }
     location.reload();
   });
   go(currentStep);

@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% block title %}הזמנה #{{ o.id }} — {{ site }}{% endblock %}
+{% block title %}הזמנה {{ o.ref }} — {{ site }}{% endblock %}
 {% block head %}<meta name="robots" content="noindex">{% endblock %}
 {% block main %}
 <div class="wrap section">
-  <h1>הזמנה #{{ o.id }}</h1>
+  <h1>הזמנה {{ o.ref }}</h1>
   <p>שלום {{ o.name }}, סטטוס ההזמנה: <span class="badge {{ o.status }}">{{ o.status_label }}</span></p>
   <div class="prose">
     <p><strong>קליקר:</strong> "{{ o.summary.text }}" · {{ o.summary.key_count }} מקשים</p>

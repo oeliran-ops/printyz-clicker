@@ -181,7 +181,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         txt = o["summary"].get("text", "")
         notify.whatsapp_owner(s, f"🛎 הזמנה חדשה #{o['id']} מ־{name}: קליקר \"{txt}\" ₪{o['price']:g}\n{admin_url}")
         background.add_task(order_emails, o, c.get("marketing"))      # after the reply: the customer never waits
-        return {"id": o["id"], "track_url": f"/order/{o['token']}"}
+        return {"ref": o["ref"], "track_url": f"/order/{o['token']}"}
 
     def bambu_name(o: dict) -> str:
         t = "".join(ch for ch in o["summary"].get("text", "") if ch.isalnum())[:20] or "clicker"
@@ -218,7 +218,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
             except Exception:  # noqa: BLE001 - the order must still reach the owner
                 note = "את קובץ ההדפסה מורידים מדף ההזמנה בניהול. מצורף קובץ העריכה לתוכנה במחשב."
             atts.append((order_file.name, order_file.read_bytes(), "application/zip"))
-            body = (f"<h2 style='margin:0'>הזמנה חדשה #{o['id']} — ₪{o['price']:g}</h2>{img}"
+            body = (f"<h2 style='margin:0'>הזמנה חדשה #{o['id']} ({o['ref']}) — ₪{o['price']:g}</h2>{img}"
                     f"<p><b>קליקר:</b> \"{txt}\" · {o['summary'].get('key_count', '')} מקשים<br><b>צבעים:</b> {colours}<br>"
                     f"<b>לקוח:</b> {e['name']} · {e['phone']} · {e['email']}<br><b>הערות:</b> {e['notes']}<br>"
                     f"<b>דיוור:</b> {'כן' if marketing else 'לא'}</p><p>{note}</p>"
@@ -227,10 +227,10 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                               f"הזמנה חדשה #{o['id']} מ־{o['name']} ({o['phone']}, {o['email']}).\n"
                               f"טקסט: {o['summary'].get('text', '')}\nמחיר: ₪{o['price']:g}\nלאישור: {admin_url}\n",
                               html=wrap.format(body), attachments=atts, inline=[("preview", preview, "image/png")])
-        body = (f"<h2 style='margin:0'>קיבלנו את ההזמנה שלך #{o['id']}</h2><p>שלום {e['name']},</p>{img}"
+        body = (f"<h2 style='margin:0'>קיבלנו את ההזמנה שלך {o['ref']}</h2><p>שלום {e['name']},</p>{img}"
                 f"<p>קליקר \"{txt}\" · ₪{o['price']:g}<br>נבדוק את ההזמנה ונשלח לך אישור וקישור לתשלום.</p>"
                 + btn.format(u=track_url, t="מעקב אחרי ההזמנה") + f"<p style='color:#5f6b7a'>{H.escape(s.site_name)}</p>")
-        notify.send_email(s, o["email"], f"קיבלנו את ההזמנה שלך #{o['id']} — {s.site_name}",
+        notify.send_email(s, o["email"], f"קיבלנו את ההזמנה שלך {o['ref']} — {s.site_name}",
                           f"שלום {o['name']},\n\nקיבלנו את ההזמנה שלך (קליקר \"{o['summary'].get('text', '')}\", "
                           f"₪{o['price']:g}).\nמעקב אחרי ההזמנה: {track_url}\n\n{s.site_name}",
                           html=wrap.format(body), inline=[("preview", preview, "image/png")])
@@ -323,7 +323,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         st = o["status"]
         name, txt = o["name"], o["summary"].get("text", "")
         if st == "approved":
-            return (f"שלום {name}, ההזמנה שלך #{o['id']} (קליקר \"{txt}\") אושרה ✅\n"
+            return (f"שלום {name}, ההזמנה שלך {o['ref']} (קליקר \"{txt}\") אושרה ✅\n"
                     f"לתשלום ₪{(o['final_price'] or o['price']):g}: {o['payment_link'] or 'פרטים במייל'}\nמעקב: {track}")
         if st == "in_production":
             return (f"שלום {name}, התשלום התקבל והקליקר שלך בייצור 🛠\n"
@@ -331,13 +331,13 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         if st == "ready":
             return f"שלום {name}, הקליקר שלך מוכן! 🎉\nמעקב: {track}"
         if st == "rejected":
-            return f"שלום {name}, לגבי ההזמנה #{o['id']}: {o['admin_note'] or 'נשמח לדבר איתך על ההזמנה.'}"
+            return f"שלום {name}, לגבי ההזמנה {o['ref']}: {o['admin_note'] or 'נשמח לדבר איתך על ההזמנה.'}"
         return ""
 
     def email_customer(o: dict) -> None:
         msg = customer_message(o)
         if msg:
-            notify.send_email(s, o["email"], f"עדכון להזמנה #{o['id']}: {STATUSES.get(o['status'])} — {s.site_name}",
+            notify.send_email(s, o["email"], f"עדכון להזמנה {o['ref']}: {STATUSES.get(o['status'])} — {s.site_name}",
                               msg + f"\n\n{s.site_name}")
 
     @app.post("/admin/orders/{oid}")

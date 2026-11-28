@@ -90,7 +90,7 @@ def test_full_order_flow(client):
     r = client.post("/api/orders", json={"design": DESIGN, "customer": CUSTOMER})
     assert r.status_code == 200, r.text
     track = r.json()["track_url"]
-    oid = r.json()["id"]
+    oid = client.app.state.db.order_by_token(r.json()["track_url"].rsplit("/", 1)[1])["id"]
     f = client.settings.data_dir / "orders" / f"order-{oid}.printyz-order"
     with zipfile.ZipFile(f) as z:
         assert "project.printyz.json" in z.namelist()
@@ -207,7 +207,7 @@ def test_admin_test_email_reports_errors(client, monkeypatch):
 
 def test_admin_downloads_bambu_project(client):
     r = client.post("/api/orders", json={"design": DESIGN, "customer": CUSTOMER})
-    oid = r.json()["id"]
+    oid = client.app.state.db.order_by_token(r.json()["track_url"].rsplit("/", 1)[1])["id"]
     login(client)
     f = client.get(f"/admin/orders/{oid}/bambu.3mf")
     assert f.status_code == 200 and ".3mf" in f.headers["content-disposition"]
@@ -243,3 +243,14 @@ def test_email_message_has_inline_picture_and_attachments(monkeypatch):
     assert "multipart/related" in kinds and "image/png" in kinds and "text/html" in kinds
     assert any(part.get_filename() == "a.3mf" for part in m.walk())
     assert any(part.get("Content-ID") == "<preview>" for part in m.walk())
+
+
+def test_customer_never_sees_the_internal_order_count(client):
+    notify.OUTBOX.clear()
+    r = client.post("/api/orders", json={"design": DESIGN, "customer": CUSTOMER})
+    assert "id" not in r.json() and r.json()["ref"].startswith("PZ-")
+    o = client.app.state.db.order_by_token(r.json()["track_url"].rsplit("/", 1)[1])
+    page = client.get(r.json()["track_url"]).text
+    assert o["ref"] in page and f"#{o['id']}" not in page
+    cust = [m for m in notify.OUTBOX if m["to"] == CUSTOMER["email"]][0]
+    assert o["ref"] in cust["subject"] and f"#{o['id']}" not in cust["subject"] + cust["body"] + cust["html"]

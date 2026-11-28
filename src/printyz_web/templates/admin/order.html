@@ -24,7 +24,7 @@ document.querySelectorAll("a.saveas").forEach((a) => a.addEventListener("click",
 </script>
 {% endblock %}
 {% block admin %}
-<h1>הזמנה #{{ o.id }} <span class="badge {{ o.status }}">{{ o.status_label }}</span></h1>
+<h1>הזמנה #{{ o.id }} <span class="muted" style="font-size:.6em">{{ o.ref }}</span> <span class="badge {{ o.status }}">{{ o.status_label }}</span></h1>
 <div class="cards" style="align-items:start">
   <div class="card">
     <img src="/admin/orders/{{ o.id }}/preview.png" alt="תצוגת הקליקר" style="width:100%;border-radius:10px;background:#fff">
