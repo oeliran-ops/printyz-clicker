@@ -50,6 +50,18 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     tpl = Jinja2Templates(directory=HERE / "templates")
     tpl.env.globals.update(site=s.site_name, statuses=STATUSES)
+    _asset_v: dict[str, str] = {}
+
+    def asset(path: str) -> str:
+        """URL of a static file with a content version, so browsers fetch it again after an update."""
+        if path not in _asset_v:
+            import hashlib
+
+            f = HERE / "static" / path
+            _asset_v[path] = hashlib.md5(f.read_bytes()).hexdigest()[:10] if f.exists() else "0"
+        return f"/static/{path}?v={_asset_v[path]}"
+
+    tpl.env.globals["asset"] = asset
     tpl.env.filters["datetime"] = lambda t: time.strftime("%d/%m/%Y %H:%M", time.localtime(t))
     app.state.db, app.state.settings, app.state.pool = db, s, pool
 

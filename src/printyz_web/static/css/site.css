@@ -109,3 +109,10 @@ table.list th,table.list td{padding:10px 12px;border-bottom:1px solid var(--line
 }
 
 .viewer .views button[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent);color:#6B3D00}
+.hero.dark{background:var(--brand-dark);color:#F2F2F2;padding:40px 0 44px;text-align:center}
+.hero.dark .wrap{display:flex;flex-direction:column;align-items:center;gap:6px}
+.hero.dark p{color:#C9C9C9;max-width:640px}
+.hero.dark .btn:not(.primary){background:transparent;color:#F2F2F2;border-color:#444}
+.hero.dark .btn:not(.primary):hover{background:#1c1c1c}
+.hero-logo{width:min(420px,80vw);height:auto;margin-bottom:12px}
+.hero.dark .actions{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
