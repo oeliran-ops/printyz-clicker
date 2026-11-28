@@ -81,13 +81,24 @@ function optionGroup(container, items, current, onPick, render) {
   }
 }
 
+const DOTS = {};
+function dotImage(hex) {
+  if (!DOTS[hex]) {
+    const cv = document.createElement("canvas"); cv.width = cv.height = 48;
+    const g = cv.getContext("2d");
+    g.beginPath(); g.arc(24, 24, 22, 0, Math.PI * 2); g.fillStyle = hex; g.fill();
+    g.lineWidth = 2; g.strokeStyle = "rgba(0,0,0,.25)"; g.stroke();
+    DOTS[hex] = cv.toDataURL("image/png");
+  }
+  return DOTS[hex];
+}
+
 function swatches(container, which) {
   container.replaceChildren();
   for (const c of cfg.colors) {
-    // the dot is an SVG fill: browsers' forced "dark mode" leaves it alone, so the colour stays true
-    const dot = `<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><circle cx="11" cy="11" r="10" fill="${c.hex}" stroke="#00000033"/></svg>`;
+    // the dot is a small picture: phones' forced "dark mode" recolours CSS and SVG, never photos
     const b = el("button", { class: "swatch", type: "button", "aria-pressed": String(state.colors[which] === c.hex) },
-      [el("span", { class: "dot", html: dot }), c.name]);
+      [el("img", { class: "dot", src: dotImage(c.hex), alt: "", width: "24", height: "24" }), c.name]);
     b.addEventListener("click", () => { state.colors[which] = c.hex; swatches(container, which); update(); });
     container.append(b);
   }

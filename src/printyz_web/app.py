@@ -325,8 +325,27 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         from .palette import STANDARD_PALETTE
 
         return admin_page(request, "admin/settings.html", pol=policy(), pr=PricingRules.from_dict(pricing()),
-                          palette=STANDARD_PALETTE,
+                          palette=STANDARD_PALETTE, mail=notify.email_status(s),
                           contact=db.get("contact", {}), fonts=engine.fonts().customer_fonts())
+
+    @app.post("/admin/test-email")
+    async def admin_test_email(request: Request, csrf: str = Form("")):
+        require_admin(request)
+        check_csrf(request, csrf)
+        import urllib.parse
+
+        if not s.owner_email:
+            msg = "לא הוגדר PRINTYZ_OWNER_EMAIL בקובץ ההגדרות בשרת."
+        elif s.email_backend != "smtp" or not s.smtp_host:
+            msg = "שליחת מיילים לא מוגדרת (PRINTYZ_SMTP_HOST ריק)."
+        else:
+            try:
+                await asyncio.to_thread(notify.deliver, s, s.owner_email, f"בדיקת מייל — {s.site_name}",
+                                        "אם קיבלת את המייל הזה, שליחת המיילים מהאתר עובדת.")
+                msg = "ok"
+            except Exception as e:  # noqa: BLE001
+                msg = notify.explain_error(e)
+        return RedirectResponse("/admin/settings?mailtest=" + urllib.parse.quote(msg), 303)
 
     @app.post("/admin/settings/palette")
     def admin_add_palette(request: Request, csrf: str = Form("")):

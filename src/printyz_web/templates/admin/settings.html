@@ -8,6 +8,15 @@
             'layouts': {'row':'שורה','column':'עמודה','grid':'רשת','wasd':'WASD','arrows':'חצים'},
             'legend_modes': {'flush':'שטוח צבעוני','raised':'בולט','engraved':'חרוט'}} %}
 {% if request.query_params.get('palette') %}<p class="ok" role="status">נוספו {{ request.query_params.get('palette') }} צבעים.</p>{% endif %}
+<fieldset class="adm-form" style="margin-bottom:1rem"><legend>התראות</legend>
+  {% set mt = request.query_params.get('mailtest') %}
+  {% if mt == 'ok' %}<p class="ok" role="status">מייל בדיקה נשלח ל־{{ mail.owner }}. אם לא הגיע תוך דקה, בדקו גם בתיקיית הספאם.</p>
+  {% elif mt %}<p class="msg err" role="alert">המייל לא נשלח: {{ mt }}</p>{% endif %}
+  <p>מייל: {% if mail.smtp %}<strong>מוגדר</strong> ({{ mail.user }} דרך {{ mail.host }}:{{ mail.port }}) · הזמנות נשלחות ל־<strong>{{ mail.owner or '— לא הוגדר —' }}</strong>{% else %}<strong>לא מוגדר</strong>{% endif %}</p>
+  <p>וואטסאפ (CallMeBot): {% if mail.whatsapp %}<strong>מוגדר</strong>{% else %}<strong>לא מוגדר</strong> — מוסיפים כשהבוט של CallMeBot זמין{% endif %}</p>
+  <form method="post" action="/admin/test-email"><input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="btn" type="submit">שליחת מייל בדיקה</button></form>
+</fieldset>
 <form class="adm-form" method="post" id="settings-form">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <fieldset><legend>צבעי פילמנט (מלאי)</legend>

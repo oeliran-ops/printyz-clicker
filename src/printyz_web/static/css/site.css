@@ -128,7 +128,7 @@ table.list th,table.list td{padding:10px 12px;border-bottom:1px solid var(--line
 .hero.dark .btn:not(.primary):hover{background:#1c1c1c}
 .hero-logo{width:min(420px,80vw);height:auto;margin-bottom:12px}
 .hero.dark .actions{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
-.swatch .dot{display:inline-flex;line-height:0}
+.swatch .dot{width:24px;height:24px;display:block;flex:none}
 h3.sub{font-size:15px;margin:12px 0 6px;color:var(--muted)}
 .small{font-size:14px}
 .linkbtn{background:none;border:none;padding:0;color:var(--accent-d);text-decoration:underline;font:inherit;cursor:pointer}

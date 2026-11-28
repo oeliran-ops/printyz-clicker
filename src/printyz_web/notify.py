@@ -34,25 +34,57 @@ def send_email(s: Settings, to: str, subject: str, body: str, html: str | None =
 
     def _send():
         try:
-            m = EmailMessage()
-            m["From"] = s.mail_from or s.smtp_user
-            m["To"] = to
-            m["Subject"] = subject
-            m.set_content(body)
-            if html:
-                m.add_alternative(html, subtype="html")
-            for name, data, mime in attachments or []:
-                maintype, subtype = mime.split("/", 1)
-                m.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)
-            with smtplib.SMTP(s.smtp_host, s.smtp_port, timeout=30) as smtp:
-                smtp.starttls()
-                if s.smtp_user:
-                    smtp.login(s.smtp_user, s.smtp_password)
-                smtp.send_message(m)
+            deliver(s, to, subject, body, html, attachments)
+            log.warning("email sent to %s: %s", to, subject)
         except Exception:  # noqa: BLE001 - a mail failure must never lose the order
             log.exception("email to %s failed", to)
 
     threading.Thread(target=_send, daemon=True).start()
+
+
+def deliver(s: Settings, to: str, subject: str, body: str, html: str | None = None,
+            attachments: list[tuple[str, bytes, str]] | None = None) -> None:
+    """Send one message over SMTP now (raises on failure)."""
+    m = EmailMessage()
+    m["From"] = s.mail_from or s.smtp_user
+    m["To"] = to
+    m["Subject"] = subject
+    m.set_content(body)
+    if html:
+        m.add_alternative(html, subtype="html")
+    for name, data, mime in attachments or []:
+        maintype, subtype = mime.split("/", 1)
+        m.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)
+    password = "".join(s.smtp_password.split())         # app passwords are often pasted with spaces
+    if s.smtp_port == 465:
+        smtp = smtplib.SMTP_SSL(s.smtp_host, s.smtp_port, timeout=30)
+    else:
+        smtp = smtplib.SMTP(s.smtp_host, s.smtp_port, timeout=30)
+    with smtp:
+        if s.smtp_port != 465:
+            smtp.starttls()
+        if s.smtp_user:
+            smtp.login(s.smtp_user, password)
+        smtp.send_message(m)
+
+
+def email_status(s: Settings) -> dict:
+    """What is configured (never the secrets themselves) - shown on the admin page."""
+    return {"smtp": bool(s.smtp_host and s.smtp_user and s.smtp_password), "owner": s.owner_email,
+            "host": s.smtp_host, "port": s.smtp_port, "user": s.smtp_user,
+            "whatsapp": bool(s.owner_whatsapp and s.callmebot_apikey), "backend": s.email_backend}
+
+
+def explain_error(e: Exception) -> str:
+    """A readable Hebrew hint for the usual SMTP problems."""
+    text = str(e)
+    if isinstance(e, smtplib.SMTPAuthenticationError) or "535" in text or "534" in text:
+        return ("Gmail דחה את ההתחברות: בדקו ש-PRINTYZ_SMTP_USER הוא כתובת ה-Gmail המלאה, "
+                "ושב-PRINTYZ_SMTP_PASSWORD נמצאת סיסמת האפליקציה (16 אותיות) ולא הסיסמה הרגילה. "
+                f"({text[:160]})")
+    if isinstance(e, (TimeoutError, OSError)) and not isinstance(e, smtplib.SMTPException):
+        return f"אין חיבור לשרת המייל: בדקו PRINTYZ_SMTP_HOST=smtp.gmail.com ו-PRINTYZ_SMTP_PORT=587. ({text[:160]})"
+    return text[:300]
 
 
 def whatsapp_owner(s: Settings, text: str) -> None:

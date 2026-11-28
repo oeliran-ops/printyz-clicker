@@ -172,3 +172,28 @@ def test_defaults_fall_back_to_stock_and_readable_legend(client):
     assert set(d.values()) <= stock
     assert d["legend"].upper() != d["cap"].upper()          # letters never vanish into the caps
     assert client.get("/api/config").json()["keychain"] is True
+
+
+def test_admin_test_email_reports_errors(client, monkeypatch):
+    import smtplib
+
+    csrf, _ = login(client)
+    s = client.settings
+    page = client.get("/admin/settings").text
+    assert "שליחת מייל בדיקה" in page
+    monkeypatch.setattr(s, "email_backend", "smtp")
+    monkeypatch.setattr(s, "smtp_host", "smtp.example.com")
+    monkeypatch.setattr(s, "smtp_user", "shop@example.com")
+    monkeypatch.setattr(s, "smtp_password", "abcd efgh ijkl mnop")
+
+    def bad(*a, **k):
+        raise smtplib.SMTPAuthenticationError(535, b"5.7.8 Username and Password not accepted")
+    monkeypatch.setattr(notify, "deliver", bad)
+    r = client.post("/admin/test-email", data={"csrf": csrf})
+    assert "Gmail" in r.text and "המייל לא נשלח" in r.text
+    assert "abcd" not in r.text                                    # the password is never shown
+
+    sent = []
+    monkeypatch.setattr(notify, "deliver", lambda st, to, subj, body, *a, **k: sent.append(to))
+    r = client.post("/admin/test-email", data={"csrf": csrf})
+    assert sent == ["owner@example.com"] and "מייל בדיקה נשלח" in r.text
