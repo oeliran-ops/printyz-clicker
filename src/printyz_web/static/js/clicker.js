@@ -25,6 +25,39 @@ const state = {
 let pickedSymbol = null;
 let lastPreview = null;
 
+// The customer's design is kept in this browser (localStorage) so it survives visiting other pages,
+// refreshing or closing the tab. Everything is validated against the shop's current options on load.
+const STORE = "printyz.clicker.design.v1";
+let currentStep = "text";
+function saveDesign() {
+  try { localStorage.setItem(STORE, JSON.stringify({ ...state, step: currentStep, t: Date.now() })); } catch (e) { /* private mode */ }
+}
+function loadDesign() {
+  try {
+    const d = JSON.parse(localStorage.getItem(STORE) || "null");
+    if (!d || Date.now() - (d.t || 0) > 60 * 24 * 3600 * 1000) return null;   // forget after 60 days
+    return d;
+  } catch (e) { return null; }
+}
+function restoreDesign(d) {
+  const ok = (v, list) => list.includes(v);
+  const hexes = cfg.colors.map((c) => c.hex.toUpperCase());
+  if (typeof d.text === "string") state.text = d.text.slice(0, 20);
+  if (cfg.fonts.some((f) => f.id === d.font)) state.font = d.font;
+  if (ok(d.mode, cfg.modes)) state.mode = d.mode;
+  if (ok(d.keycap, cfg.keycaps)) state.keycap = d.keycap;
+  if (ok(d.texture, cfg.textures)) state.texture = d.texture;
+  if (d.layout && ok(d.layout.style, cfg.layouts)) state.layout = { style: d.layout.style, rows: +d.layout.rows || 2, cols: +d.layout.cols || 3 };
+  if (+d.size_pct >= 50 && +d.size_pct <= 100) state.size_pct = +d.size_pct;
+  if (d.keychain && cfg.keychain) state.keychain = { enabled: !!d.keychain.enabled, side: d.keychain.side || "top", shape: d.keychain.shape || "rounded" };
+  for (const w of ["body", "cap", "legend"]) {
+    if (d.colors && hexes.includes(String(d.colors[w]).toUpperCase())) state.colors[w] = d.colors[w];
+  }
+  const syms = new Set(cfg.symbols.map((s) => s.id));
+  if (Array.isArray(d.extras)) state.extras = d.extras.filter((x) => x.kind === "blank" || (x.kind === "symbol" && syms.has(x.value))).slice(0, 10);
+  if (typeof d.step === "string") currentStep = d.step;
+}
+
 // ------------------------------------------------------------------ helpers
 function el(tag, attrs = {}, children = []) {
   const e = document.createElement(tag);
@@ -51,8 +84,10 @@ function optionGroup(container, items, current, onPick, render) {
 function swatches(container, which) {
   container.replaceChildren();
   for (const c of cfg.colors) {
+    // the dot is an SVG fill: browsers' forced "dark mode" leaves it alone, so the colour stays true
+    const dot = `<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><circle cx="11" cy="11" r="10" fill="${c.hex}" stroke="#00000033"/></svg>`;
     const b = el("button", { class: "swatch", type: "button", "aria-pressed": String(state.colors[which] === c.hex) },
-      [el("i", { style: `background:${c.hex}` }), c.name]);
+      [el("span", { class: "dot", html: dot }), c.name]);
     b.addEventListener("click", () => { state.colors[which] = c.hex; swatches(container, which); update(); });
     container.append(b);
   }
@@ -161,6 +196,7 @@ $$(".views button").forEach((b) => b.addEventListener("click", () => setView(b.d
 // ------------------------------------------------------------------ preview requests
 let timer = null, seq = 0;
 function update() {
+  saveDesign();
   clearTimeout(timer);
   timer = setTimeout(requestPreview, 300);
 }
@@ -212,6 +248,9 @@ function renderKeys(keys) {
 // ------------------------------------------------------------------ steps
 const order = $$(".steps button").map((b) => b.dataset.step);
 function go(step) {
+  if (!document.querySelector(`.steps button[data-step="${step}"]:not([hidden])`)) step = "text";
+  currentStep = step;
+  saveDesign();
   $$(".steps button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.step === step)));
   $$(".step").forEach((s) => s.classList.toggle("on", s.dataset.step === step));
   $("#next").textContent = step === "order" ? "שליחת ההזמנה" : "המשך";
@@ -260,6 +299,12 @@ async function init() {
   const css = cfg.fonts.map((f) => `@font-face{font-family:"pf-${f.id.replace(/[^a-z0-9]/gi, "")}";src:url(/fonts/${encodeURIComponent(f.id)});font-display:swap}`).join("\n");
   document.head.append(el("style", { html: css }));
   state.font = (cfg.fonts.find((f) => f.id === "gf:rubik-700") || cfg.fonts[0] || {}).id;
+  const saved = loadDesign();
+  if (saved) restoreDesign(saved);
+  $("#text").value = state.text;
+  $("#size").value = state.size_pct; $("#size-out").textContent = `${state.size_pct}%`;
+  $("#rows").value = state.layout.rows; $("#cols").value = state.layout.cols;
+  $("#grid-size").hidden = state.layout.style !== "grid";
   const renderFonts = () => optionGroup($("#fonts"), cfg.fonts.map((f) => f.id), state.font,
     (id) => { state.font = id; update(); },
     (id) => { const f = cfg.fonts.find((x) => x.id === id);
@@ -277,7 +322,11 @@ async function init() {
   ["body", "cap", "legend"].forEach((w) => swatches($(`#c-${w}`), w));
 
   $("#keychain-box").hidden = !cfg.keychain;
-  $("#kc").addEventListener("change", (e) => { state.keychain.enabled = e.target.checked; $("#kc-opts").hidden = !e.target.checked; update(); });
+  const kcPrice = cfg.pricing.keychain_extra ? ` (+₪${cfg.pricing.keychain_extra})` : "";
+  optionGroup($("#kc"), ["off", "on"], state.keychain.enabled ? "on" : "off",
+    (v) => { state.keychain.enabled = v === "on"; $("#kc-opts").hidden = v !== "on"; update(); },
+    (v) => (v === "on" ? `🔑 עם מחזיק מפתחות${kcPrice}` : "בלי מחזיק"));
+  $("#kc-opts").hidden = !state.keychain.enabled;
   optionGroup($("#kc-side"), ["top", "bottom", "right", "left"], state.keychain.side,
     (v) => { state.keychain.side = v; update(); }, (v) => NAMES.sides[v]);
   optionGroup($("#kc-shape"), ["rounded", "round", "square"], state.keychain.shape,
@@ -303,6 +352,12 @@ async function init() {
   $("#size").addEventListener("input", (e) => { state.size_pct = +e.target.value; $("#size-out").textContent = `${e.target.value}%`; update(); });
   $("#rows").addEventListener("change", (e) => { state.layout.rows = +e.target.value; update(); });
   $("#cols").addEventListener("change", (e) => { state.layout.cols = +e.target.value; update(); });
+  $("#reset-design").addEventListener("click", () => {
+    if (!confirm("להתחיל עיצוב חדש? העיצוב הנוכחי יימחק.")) return;
+    try { localStorage.removeItem(STORE); } catch (e) { /* ignore */ }
+    location.reload();
+  });
+  go(currentStep);
   update();
 }
 init();

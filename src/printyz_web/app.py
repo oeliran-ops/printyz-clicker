@@ -358,11 +358,18 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         pol.keychain = "keychain" in form
         pol.symbols_allowed = "symbols_allowed" in form
         stock_hex = [c.hex for c in pol.stock_colors()]
+        def lum(h: str) -> float:
+            r, g, b = (int(h[i:i + 2], 16) / 255 for i in (1, 3, 5))
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
         for k in ("default_body", "default_cap", "default_legend"):
             if form.get(k) in stock_hex:
                 setattr(pol, k, form[k])
             elif stock_hex and getattr(pol, k).upper() not in {h.upper() for h in stock_hex}:
-                setattr(pol, k, stock_hex[0])       # never default to a colour that is out of stock
+                # never default to a colour that is out of stock; legends get the stock colour that
+                # stands out most against the caps, so the letters stay readable
+                setattr(pol, k, max(stock_hex, key=lambda h: abs(lum(h) - lum(pol.default_cap)))
+                        if k == "default_legend" else stock_hex[0])
         pol.shop_name = form.get("shop_name", pol.shop_name)[:60]
         db.put("policy", pol.to_dict())
         pr = PricingRules.from_dict({k: form.get(f"price_{k}", v) for k, v in PricingRules().to_dict().items()})

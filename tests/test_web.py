@@ -158,3 +158,17 @@ def test_admin_adds_standard_palette(client):
     # running it twice adds nothing
     client.post("/admin/settings/palette", data={"csrf": csrf})
     assert len(client.get("/api/config").json()["colors"]) == len(cfg["colors"])
+
+
+def test_defaults_fall_back_to_stock_and_readable_legend(client):
+    csrf, _ = login(client)
+    # only black and red in stock; legend default (yellow) disappears
+    data = {"csrf": csrf, "max_keys": "10", "keychain": "on", "symbols_allowed": "on",
+            "color_name": ["שחור", "אדום", "צהוב"], "color_hex": ["#2B2B2B", "#C62828", "#FFD400"],
+            "color_stock": ["0", "1"], "default_cap": "#2B2B2B"}
+    assert client.post("/admin/settings", data=data, follow_redirects=False).status_code == 303
+    d = client.get("/api/config").json()["defaults"]
+    stock = {c["hex"] for c in client.get("/api/config").json()["colors"]}
+    assert set(d.values()) <= stock
+    assert d["legend"].upper() != d["cap"].upper()          # letters never vanish into the caps
+    assert client.get("/api/config").json()["keychain"] is True

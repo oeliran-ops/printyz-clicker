@@ -19,7 +19,7 @@
       <button class="btn" role="tab" data-step="text" aria-selected="true">1 · טקסט</button>
       <button class="btn" role="tab" data-step="font">2 · גופן</button>
       <button class="btn" role="tab" data-step="design">3 · עיצוב</button>
-      <button class="btn" role="tab" data-step="body">4 · גוף</button>
+      <button class="btn" role="tab" data-step="body">4 · גוף ומחזיק</button>
       <button class="btn" role="tab" data-step="colors">5 · צבעים</button>
       <button class="btn" role="tab" data-step="symbols" id="tab-symbols">6 · סמלים</button>
       <button class="btn" role="tab" data-step="order">✓ הזמנה</button>
@@ -36,6 +36,7 @@
         <button class="opt" type="button" id="blank-right">+ מקש ריק מימין</button>
         <button class="opt" type="button" id="blank-left">+ מקש ריק משמאל</button>
       </div>
+      <p class="muted small">העיצוב נשמר אוטומטית בדפדפן הזה, גם אם עוברים לדף אחר באתר. <button type="button" class="linkbtn" id="reset-design">להתחיל עיצוב חדש</button></p>
     </div>
 
     <div class="step" data-step="font" role="tabpanel">
@@ -59,16 +60,18 @@
     </div>
 
     <div class="step" data-step="body" role="tabpanel">
-      <h2>טקסטורה חיצונית</h2>
-      <div class="opts" id="textures"></div>
       <div id="keychain-box">
         <h2>מחזיק מפתחות</h2>
-        <label class="check"><input id="kc" type="checkbox"> <span>להוסיף מחזיק מפתחות</span></label>
+        <div class="opts" id="kc" style="grid-template-columns:repeat(2,1fr)"></div>
         <div id="kc-opts" hidden>
+          <h3 class="sub">איפה למקם את המחזיק?</h3>
           <div class="opts" id="kc-side"></div>
-          <div class="opts" id="kc-shape" style="margin-top:8px"></div>
+          <h3 class="sub">צורת המחזיק</h3>
+          <div class="opts" id="kc-shape"></div>
         </div>
       </div>
+      <h2>טקסטורה חיצונית</h2>
+      <div class="opts" id="textures"></div>
     </div>
 
     <div class="step" data-step="colors" role="tabpanel">
