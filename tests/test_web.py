@@ -140,3 +140,21 @@ def test_wrong_password_rejected(client):
     r = c2.post("/admin/login", data={"password": "nope"})
     assert "סיסמה שגויה" in r.text
     assert c2.get("/admin", follow_redirects=False).status_code == 303
+
+
+def test_admin_adds_standard_palette(client):
+    csrf, _ = login(client)
+    assert client.post("/admin/settings/palette", data={"csrf": "bad"}).status_code == 400
+    r = client.post("/admin/settings/palette", data={"csrf": csrf}, follow_redirects=False)
+    assert r.status_code == 303
+    cfg = client.get("/api/config").json()
+    hexes = {c["hex"].upper() for c in cfg["colors"]}
+    assert {"#C62828", "#1E5BD8", "#FF6F00", "#2E7D32", "#000000"} <= hexes
+    assert len(cfg["colors"]) >= 16
+    # a newly added colour really builds into the body
+    body = [p for p in client.post("/api/preview", json=DESIGN | {"colors": {"body": "#1E5BD8"}}).json()["parts"]
+            if p["role"] == "body"][0]
+    assert body["color"].upper() == "#1E5BD8"
+    # running it twice adds nothing
+    client.post("/admin/settings/palette", data={"csrf": csrf})
+    assert len(client.get("/api/config").json()["colors"]) == len(cfg["colors"])

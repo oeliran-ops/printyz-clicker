@@ -7,6 +7,12 @@
             'keycap_styles': {'standard':'רגיל','low_profile':'נמוך','thocky':'עבה'},
             'layouts': {'row':'שורה','column':'עמודה','grid':'רשת','wasd':'WASD','arrows':'חצים'},
             'legend_modes': {'flush':'שטוח צבעוני','raised':'בולט','engraved':'חרוט'}} %}
+{% if request.query_params.get('palette') %}<p class="ok" role="status">נוספו {{ request.query_params.get('palette') }} צבעים. סמנו "במלאי" רק את מה שיש לכם בפועל.</p>{% endif %}
+<form class="adm-form" method="post" action="/admin/settings/palette" style="margin-bottom:1rem">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="row"><button class="btn" type="submit">הוספת כל 16 צבעי הפלטה הסטנדרטית</button>
+  <span class="muted">לבן, אפור, שחור, אדום, כתום, צהוב, ירוק, טורקיז, כחול, סגול, ורוד, חום, בז', כסוף ועוד. צבעים קיימים לא משתנים.</span></div>
+</form>
 <form class="adm-form" method="post">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <fieldset><legend>צבעי פילמנט (מלאי)</legend>

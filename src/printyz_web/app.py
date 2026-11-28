@@ -325,6 +325,17 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         return admin_page(request, "admin/settings.html", pol=policy(), pr=PricingRules.from_dict(pricing()),
                           contact=db.get("contact", {}), fonts=engine.fonts().customer_fonts())
 
+    @app.post("/admin/settings/palette")
+    def admin_add_palette(request: Request, csrf: str = Form("")):
+        require_admin(request)
+        check_csrf(request, csrf)
+        from .palette import add_standard_palette
+
+        pol = policy()
+        n = add_standard_palette(pol)
+        db.put("policy", pol.to_dict())
+        return RedirectResponse(f"/admin/settings?palette={n}", 303)
+
     @app.post("/admin/settings")
     async def admin_settings_save(request: Request):
         require_admin(request)
