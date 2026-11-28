@@ -11,7 +11,7 @@ from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -157,7 +157,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         return JSONResponse(await in_pool(engine.preview, data, db.get("policy"), pricing()))
 
     @app.post("/api/orders")
-    async def api_order(request: Request):
+    async def api_order(request: Request, background: BackgroundTasks):
         body = await request.json()
         c = body.get("customer") or {}
         name, email, phone = (str(c.get(k, "")).strip()[:120] for k in ("name", "email", "phone"))
@@ -177,20 +177,63 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                             price=res["price"], breakdown=res["price_lines"])
         order_file = s.data_dir / "orders" / f"order-{o['id']}.printyz-order"
         tmp.rename(order_file)
-        track_url = f"{s.base_url}/order/{o['token']}"
         admin_url = f"{s.base_url}/admin/orders/{o['id']}"
         txt = o["summary"].get("text", "")
-        if s.owner_email:
-            notify.send_email(s, s.owner_email, f"הזמנה חדשה #{o['id']} — {txt} — ₪{o['price']:g}",
-                              f"התקבלה הזמנה חדשה מ־{name} ({phone}, {email}).\n\n"
-                              f"טקסט: {txt}\nמחיר: ₪{o['price']:g}\nהערות: {customer['notes'] or '—'}\n"
-                              f"דיוור: {'כן' if c.get('marketing') else 'לא'}\n\nלאישור: {admin_url}\n",
-                              attachments=[(order_file.name, order_file.read_bytes(), "application/zip")])
         notify.whatsapp_owner(s, f"🛎 הזמנה חדשה #{o['id']} מ־{name}: קליקר \"{txt}\" ₪{o['price']:g}\n{admin_url}")
-        notify.send_email(s, email, f"קיבלנו את ההזמנה שלך #{o['id']} — {s.site_name}",
-                          f"שלום {name},\n\nקיבלנו את ההזמנה שלך (קליקר \"{txt}\", ₪{o['price']:g}).\n"
-                          f"נבדוק אותה ונשלח לך אישור וקישור לתשלום.\n\nמעקב אחרי ההזמנה: {track_url}\n\n{s.site_name}")
+        background.add_task(order_emails, o, c.get("marketing"))      # after the reply: the customer never waits
         return {"id": o["id"], "track_url": f"/order/{o['token']}"}
+
+    def bambu_name(o: dict) -> str:
+        t = "".join(ch for ch in o["summary"].get("text", "") if ch.isalnum())[:20] or "clicker"
+        return f"printyz-{o['id']}-{t}.3mf"
+
+    async def order_emails(o: dict, marketing) -> None:
+        """Owner: picture + ready-to-print Bambu Studio 3MF + editable order file. Customer: picture + tracking."""
+        import html as H
+        import zipfile
+
+        order_file = s.data_dir / "orders" / f"order-{o['id']}.printyz-order"
+        with zipfile.ZipFile(order_file) as z:
+            preview = z.read("preview_iso.png")
+        track_url = f"{s.base_url}/order/{o['token']}"
+        admin_url = f"{s.base_url}/admin/orders/{o['id']}"
+        e = {k: H.escape(str(o[k] or "—")) for k in ("name", "phone", "email", "notes")}
+        txt = H.escape(o["summary"].get("text", ""))
+        cols = o["summary"].get("colors", {})
+        colours = " · ".join(f"{lab} {H.escape(str(cols.get(k, '')))}" for k, lab in
+                             (("body", "גוף"), ("cap", "כובעים"), ("legend", "אותיות")))
+        img = ('<img src="cid:preview" alt="תצוגת הקליקר" width="520" '
+               'style="max-width:100%;height:auto;border-radius:12px;background:#f3f4f6;display:block;margin:12px 0">')
+        btn = ('<a href="{u}" style="display:inline-block;background:#FFAA33;color:#111;text-decoration:none;'
+               'font-weight:bold;padding:12px 20px;border-radius:10px">{t}</a>')
+        wrap = '<div dir="rtl" style="font-family:Arial,sans-serif;font-size:15px;line-height:1.6;color:#1f2328">{}</div>'
+        if s.owner_email:
+            atts = []
+            try:
+                f3 = s.data_dir / "orders" / f"order-{o['id']}_bambu.3mf"
+                if not f3.exists():
+                    await in_pool(engine.export_bambu, o["project"], str(f3))
+                atts.append((bambu_name(o), f3.read_bytes(), "application/octet-stream"))
+                note = "מצורף קובץ <b>מוכן להדפסה ב־Bambu Studio</b> (.3mf: פלטה 1 גוף, פלטה 2 כובעים) וקובץ עריכה לתוכנה במחשב."
+            except Exception:  # noqa: BLE001 - the order must still reach the owner
+                note = "את קובץ ההדפסה מורידים מדף ההזמנה בניהול. מצורף קובץ העריכה לתוכנה במחשב."
+            atts.append((order_file.name, order_file.read_bytes(), "application/zip"))
+            body = (f"<h2 style='margin:0'>הזמנה חדשה #{o['id']} — ₪{o['price']:g}</h2>{img}"
+                    f"<p><b>קליקר:</b> \"{txt}\" · {o['summary'].get('key_count', '')} מקשים<br><b>צבעים:</b> {colours}<br>"
+                    f"<b>לקוח:</b> {e['name']} · {e['phone']} · {e['email']}<br><b>הערות:</b> {e['notes']}<br>"
+                    f"<b>דיוור:</b> {'כן' if marketing else 'לא'}</p><p>{note}</p>"
+                    + btn.format(u=admin_url, t="לאישור ההזמנה"))
+            notify.send_email(s, s.owner_email, f"הזמנה חדשה #{o['id']} — {o['summary'].get('text', '')} — ₪{o['price']:g}",
+                              f"הזמנה חדשה #{o['id']} מ־{o['name']} ({o['phone']}, {o['email']}).\n"
+                              f"טקסט: {o['summary'].get('text', '')}\nמחיר: ₪{o['price']:g}\nלאישור: {admin_url}\n",
+                              html=wrap.format(body), attachments=atts, inline=[("preview", preview, "image/png")])
+        body = (f"<h2 style='margin:0'>קיבלנו את ההזמנה שלך #{o['id']}</h2><p>שלום {e['name']},</p>{img}"
+                f"<p>קליקר \"{txt}\" · ₪{o['price']:g}<br>נבדוק את ההזמנה ונשלח לך אישור וקישור לתשלום.</p>"
+                + btn.format(u=track_url, t="מעקב אחרי ההזמנה") + f"<p style='color:#5f6b7a'>{H.escape(s.site_name)}</p>")
+        notify.send_email(s, o["email"], f"קיבלנו את ההזמנה שלך #{o['id']} — {s.site_name}",
+                          f"שלום {o['name']},\n\nקיבלנו את ההזמנה שלך (קליקר \"{o['summary'].get('text', '')}\", "
+                          f"₪{o['price']:g}).\nמעקב אחרי ההזמנה: {track_url}\n\n{s.site_name}",
+                          html=wrap.format(body), inline=[("preview", preview, "image/png")])
 
     # ======================================================================== admin
     def require_admin(request: Request):

@@ -21,9 +21,11 @@ OUTBOX: list[dict] = []          # used by the "memory" backend (tests / local p
 
 
 def send_email(s: Settings, to: str, subject: str, body: str, html: str | None = None,
-               attachments: list[tuple[str, bytes, str]] | None = None) -> None:
+               attachments: list[tuple[str, bytes, str]] | None = None,
+               inline: list[tuple[str, bytes, str]] | None = None) -> None:
+    """inline: images shown inside the HTML body, referenced as <img src="cid:NAME">."""
     msg = {"to": to, "subject": subject, "body": body, "html": html,
-           "attachments": [a[0] for a in (attachments or [])]}
+           "attachments": [a[0] for a in (attachments or [])], "inline": [i[0] for i in (inline or [])]}
     if s.email_backend == "memory":
         OUTBOX.append(msg)
         return
@@ -34,7 +36,7 @@ def send_email(s: Settings, to: str, subject: str, body: str, html: str | None =
 
     def _send():
         try:
-            deliver(s, to, subject, body, html, attachments)
+            deliver(s, to, subject, body, html, attachments, inline)
             log.warning("email sent to %s: %s", to, subject)
         except Exception:  # noqa: BLE001 - a mail failure must never lose the order
             log.exception("email to %s failed", to)
@@ -43,7 +45,8 @@ def send_email(s: Settings, to: str, subject: str, body: str, html: str | None =
 
 
 def deliver(s: Settings, to: str, subject: str, body: str, html: str | None = None,
-            attachments: list[tuple[str, bytes, str]] | None = None) -> None:
+            attachments: list[tuple[str, bytes, str]] | None = None,
+            inline: list[tuple[str, bytes, str]] | None = None) -> None:
     """Send one message over SMTP now (raises on failure)."""
     m = EmailMessage()
     m["From"] = s.mail_from or s.smtp_user
@@ -52,6 +55,10 @@ def deliver(s: Settings, to: str, subject: str, body: str, html: str | None = No
     m.set_content(body)
     if html:
         m.add_alternative(html, subtype="html")
+        html_part = m.get_payload()[-1]
+        for cid, data, mime in inline or []:
+            maintype, subtype = mime.split("/", 1)
+            html_part.add_related(data, maintype=maintype, subtype=subtype, cid=f"<{cid}>")
     for name, data, mime in attachments or []:
         maintype, subtype = mime.split("/", 1)
         m.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)

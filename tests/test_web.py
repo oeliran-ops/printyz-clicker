@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 import re
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -95,7 +96,12 @@ def test_full_order_flow(client):
         assert "project.printyz.json" in z.namelist()
     to = [m["to"] for m in notify.OUTBOX]
     assert "owner@example.com" in to and "test@example.com" in to
-    assert any(m["attachments"] for m in notify.OUTBOX if m["to"] == "owner@example.com")
+    owner = [m for m in notify.OUTBOX if m["to"] == "owner@example.com"][0]
+    assert any(a.endswith(".3mf") for a in owner["attachments"])           # ready to print in Bambu Studio
+    assert any(a.endswith(".printyz-order") for a in owner["attachments"])
+    assert owner["inline"] == ["preview"] and 'cid:preview' in owner["html"]
+    cust = [m for m in notify.OUTBOX if m["to"] == "test@example.com"][0]
+    assert cust["inline"] == ["preview"] and "/order/" in cust["html"]
     assert "ממתינה לאישור" in client.get(track).text
 
     # admin is protected
@@ -210,3 +216,30 @@ def test_admin_downloads_bambu_project(client):
         names = z.namelist()
         assert "3D/3dmodel.model" in names and "Metadata/project_settings.config" in names
         assert "Metadata/model_settings.config" in names
+
+
+def test_email_message_has_inline_picture_and_attachments(monkeypatch):
+    import smtplib
+
+    sent = {}
+
+    class FakeSMTP:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def starttls(self): pass
+        def login(self, u, p): sent["login"] = (u, p)
+        def send_message(self, m): sent["msg"] = m
+
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+    s = Settings(data_dir=Path("/tmp/printyz-mailtest"), smtp_host="smtp.example.com", smtp_user="u@gmail.com",
+                 smtp_password="abcd efgh ijkl mnop")
+    png = b"\x89PNG\r\n\x1a\nfake"
+    notify.deliver(s, "o@example.com", "s", "plain", "<img src='cid:preview'>",
+                   [("a.3mf", b"zip", "application/octet-stream")], [("preview", png, "image/png")])
+    m = sent["msg"]
+    assert sent["login"] == ("u@gmail.com", "abcdefghijklmnop")             # spaces removed
+    kinds = [part.get_content_type() for part in m.walk()]
+    assert "multipart/related" in kinds and "image/png" in kinds and "text/html" in kinds
+    assert any(part.get_filename() == "a.3mf" for part in m.walk())
+    assert any(part.get("Content-ID") == "<preview>" for part in m.walk())
