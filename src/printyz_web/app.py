@@ -225,14 +225,15 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
 
     @app.get("/api/shape/config")
     def shape_config():
-        from printyz_clicker.geometry.shape_clicker import MAX_SIZE, MIN_SIZE, SHAPE_CATEGORIES, SHAPES, shape_outline
+        from printyz_clicker.geometry.shape_clicker import (MAX_SIZE, MIN_SIZE, SHAPE_CATEGORIES, SHAPES,
+                                                             full_base_size, shape_outline)
         from printyz_clicker.geometry.symbols import SYMBOL_CATEGORIES, SYMBOLS, sketch_to_svg, symbol_sketch
 
         base = config()
         pol = policy()
         hidden = set(db.get("hidden_symbols", []))
-        shapes = [{"id": k, "name": v[0], "category": v[1], "svg": sketch_to_svg(shape_outline(k, 10))}
-                  for k, v in SHAPES.items()]
+        shapes = [{"id": k, "name": v[0], "category": v[1], "svg": sketch_to_svg(shape_outline(k, 10)),
+                   "full": full_base_size(k)} for k, v in SHAPES.items()]
         icons, cats, seen = [], [], set()
         lib = icon_library()
         for cid, (cname, ids) in SYMBOL_CATEGORIES.items():

@@ -131,7 +131,7 @@ function renderShapes() {
     for (const s of g.items) {
       const b = el("button", { class: "opt", type: "button", "aria-pressed": String(s.id === state.shape), title: s.name },
         [el("span", { html: s.svg }), s.name]);
-      b.addEventListener("click", () => { state.shape = s.id; renderShapes(); outlineMode(); update(); });
+      b.addEventListener("click", () => { state.shape = s.id; renderShapes(); outlineMode(); baseNote(); update(); });
       grid.append(b);
     }
     box.append(el("h3", { class: "sub" }, g.name), grid);
@@ -145,7 +145,17 @@ function outlineMode() {
   $("#outline-note").hidden = !ol;
 }
 
+function baseNote() {
+  const s = cfg.shapes.find((x) => x.id === state.shape);
+  const n = $("#base-note");
+  if (!s) { n.textContent = "בצורת מתאר הבסיס עוקב אחרי העיצוב ומקיף גם את המתג."; return; }
+  n.textContent = state.size >= s.full
+    ? `הבסיס יהיה בדיוק בצורת ה${s.name}.`
+    : `ב${s.name} הבסיס מקבל את הצורה המלאה מ־${s.full} מ״מ. בגודל קטן יותר פינות הגוף שמחזיק את המתג יבלטו מעט מהצורה.`;
+}
+
 function renderBands() {
+  baseNote();
   let lo = cfg.min_size;
   $("#bands").replaceChildren(...cfg.bands.map(([top, price]) => {
     const d = el("div", { class: state.size >= lo && state.size <= top ? "on" : "" },

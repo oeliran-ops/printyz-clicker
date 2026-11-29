@@ -93,7 +93,8 @@ OUTLINE = ("מתאר העיצוב", "basic")              # "outline": the plate
 
 
 def shape_outline(shape_id: str, size: float) -> Sketch:
-    """The shape scaled so its longest side is `size` mm, centred on its bounding box."""
+    """The shape scaled so its longest side is `size` mm, centred on its centre of mass: the switch
+    (and the content) sit where the shape has the most material, e.g. the wide part of a heart."""
     if shape_id not in SHAPES:
         raise KeyError(f"unknown shape {shape_id!r}")
     sk = SHAPES[shape_id][2]()
@@ -102,8 +103,31 @@ def shape_outline(shape_id: str, size: float) -> Sketch:
     bb = sk.bounding_box()
     s = size / max(bb.size.X, bb.size.Y)
     sk = Sketch(sk.scale(s).faces())
-    bb = sk.bounding_box()
-    return Sketch((Pos(-bb.center().X, -bb.center().Y) * sk).clean().faces())
+    faces = sk.faces()
+    area = sum(f.area for f in faces)
+    cx = sum(f.center().X * f.area for f in faces) / area
+    cy = sum(f.center().Y * f.area for f in faces) / area
+    return Sketch((Pos(-cx, -cy) * sk).clean().faces())
+
+
+BODY_FOOTPRINT = 23.8 + 1.0      # MEASURED single body outer size + 0.5 mm margin each side
+
+
+def full_base_size(shape_id: str) -> int:
+    """Smallest size (mm) at which the shape fully covers the switch body, so the base is exactly the
+    shape; below it the body's rounded corners show beyond the shape."""
+    return _FULL_BASE.setdefault(shape_id, _compute_full_base(shape_id))
+
+
+_FULL_BASE: dict[str, int] = {}
+
+
+def _compute_full_base(shape_id: str) -> int:
+    foot = Sketch() + RectangleRounded(BODY_FOOTPRINT, BODY_FOOTPRINT, 2.0)
+    for size in range(int(MIN_SIZE), int(MAX_SIZE) + 1):
+        if sum(f.area for f in (foot - shape_outline(shape_id, size)).faces()) < 0.5:
+            return size
+    return int(MAX_SIZE) + 1
 
 
 # --- spec ----------------------------------------------------------------------------------------
@@ -268,14 +292,21 @@ def _grow_outline(sk: Sketch, border: float, disc_r: float, closing: float) -> S
     return Sketch(out.faces()) if out.faces() else None
 
 
-def shape_cap(spec: ShapeSpec, style=None):
-    """(plate solid, inlay solid or None, warnings) in the keycap-local frame."""
-    style = style or KEYCAP_STYLES["standard"]
+def plate_outline(spec: ShapeSpec) -> tuple[Sketch, list[str]]:
+    """The 2-D outline shared by the top plate and the base (centred on the switch)."""
     size = max(MIN_SIZE, min(MAX_SIZE, spec.size))
     if spec.shape == "outline":
-        outline, pre_warn = outline_shape(spec, size)
+        return outline_shape(spec, size)
+    return shape_outline(spec.shape, size), []
+
+
+def shape_cap(spec: ShapeSpec, style=None, outline: Sketch | None = None):
+    """(plate solid, inlay solid or None, warnings) in the keycap-local frame."""
+    style = style or KEYCAP_STYLES["standard"]
+    if outline is None:
+        outline, pre_warn = plate_outline(spec)
     else:
-        outline, pre_warn = shape_outline(spec.shape, size), []
+        pre_warn = []
     probe = Sketch() + Circle(SOCKET_CLEAR_R)
     if sum(f.area for f in (outline & probe).faces()) < probe.area * 0.98:
         raise ValueError("לצורה אין מספיק חומר במרכז לפין המתג. / shape has no room for the switch stem.")
@@ -307,11 +338,42 @@ def shape_project(spec: ShapeSpec) -> Project:
     p = Project(name="shape")
     sync_keys_from_text(p, "")
     insert_key_visual(p, "right", None, "blank", "")
-    p.keychain.enabled = spec.keychain
+    p.keychain.enabled = False             # the shaped base carries its own keychain tab (shaped_base)
     p.keychain.side = spec.keychain_side if spec.keychain_side in ("top", "bottom", "left", "right") else "top"
     p.colors.body, p.colors.cap, p.colors.legend = spec.body_color, spec.plate_color, spec.content_color
     p.keycap_style = "standard"
     return p
+
+
+KC_SIDE_ANGLE = {"top": 0.0, "right": 90.0, "bottom": 180.0, "left": -90.0}   # rotates that side to +Y
+
+
+def shaped_base(spec: ShapeSpec, outline: Sketch, body, wall: float, cx: float, cy: float):
+    """The base takes the plate's shape and size. The tested one-key body (switch pocket, plate hole,
+    clip notches) stays exactly as it is inside; the shape fills everything around it. A keychain tab
+    sticks out of the chosen side so the ring never runs under the plate."""
+    from ..model.project import KeychainSpec
+
+    bb = body.bounding_box()
+    h = bb.size.Z
+    prism = Pos(cx, cy, bb.min.Z) * extrude(outline, h)
+    # keep the body's own interior: remove the prism inside the body's walls, then add the body back
+    inner = Pos(bb.center().X, bb.center().Y, bb.min.Z - 0.5) * Box(
+        bb.size.X - 2 * wall, bb.size.Y - 2 * wall, h + 1.0, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    base = (prism - inner) + body
+    if spec.keychain:
+        k = KeychainSpec()
+        a = KC_SIDE_ANGLE.get(spec.keychain_side, 0.0)
+        reach = (Rot(0, 0, a) * outline).bounding_box().max.Y          # shape edge on that side
+        length = reach + k.length
+        tab = Sketch() + Pos(0, length / 2) * RectangleRounded(k.width, length, k.corner_radius)
+        tab -= Pos(0, reach + k.length - k.hole_diameter / 2 - 2.0) * Circle(k.hole_diameter / 2)
+        tab = Rot(0, 0, -a) * tab
+        base = base + Pos(cx, cy, bb.min.Z) * extrude(Sketch(tab.faces()), min(k.thickness, h))
+    solids = base.solids() if hasattr(base, "solids") else []
+    if len(solids) != 1:
+        raise ValueError("לא ניתן לבנות את הבסיס בצורה הזו. / shaped base is not one solid.")
+    return solids[0]
 
 
 def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
@@ -329,11 +391,15 @@ def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
     bb_w = cap_part.solid.bounding_box()
     dx, dy, dz = (bb_w.min.X - bb_cap.min.X, bb_w.min.Y - bb_cap.min.Y, bb_w.min.Z - bb_cap.min.Z)
     try:
-        plate, inlay, warns = shape_cap(spec, res.style)
+        outline, pre_warn = plate_outline(spec)
+        plate, inlay, warns = shape_cap(spec, res.style, outline)
+        body_part = next(pt for pt in res.parts if pt.role == "body")
+        base = shaped_base(spec, outline, body_part.solid, res.mech.body.outer_wall, dx, dy)
     except ValueError as e:
         res.errors.append(str(e))
         return res
-    res.warnings += warns
+    res.warnings += pre_warn + warns
+    body_part.solid, body_part.mesh = base, None
     tag = cap_part.group
     res.parts = [pt for pt in res.parts if pt.role not in ("cap", "legend")]
     res.parts.append(Part(f"{tag}_cap", "cap", Pos(dx, dy, dz) * plate, spec.plate_color, cap_part.key_id,

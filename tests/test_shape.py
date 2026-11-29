@@ -90,3 +90,23 @@ def test_print_layout_parts_do_not_overlap(fonts):
             overlap = (min(a.max.X, b.max.X) - max(a.min.X, b.min.X) > 0.1 and
                        min(a.max.Y, b.max.Y) - max(a.min.Y, b.min.Y) > 0.1)
             assert not overlap
+
+
+def test_base_takes_the_shape_and_size(fonts):
+    """The base is the plate's shape (not the small one-key body), with the switch pocket kept."""
+    from printyz_clicker.geometry.shape_clicker import full_base_size
+
+    for shape in ("heart", "star", "circle"):
+        size = max(full_base_size(shape), 40)
+        res = build_shape_clicker(ShapeSpec(shape=shape, size=size, content="none", keychain=False), fonts)
+        body, cap = _part(res, "body").solid.bounding_box(), _part(res, "cap").solid.bounding_box()
+        assert abs(body.size.X - cap.size.X) < 0.6 and abs(body.size.Y - cap.size.Y) < 0.6, shape
+        assert abs(body.center().X - cap.center().X) < 0.3 and abs(body.center().Y - cap.center().Y) < 0.3
+
+
+def test_keychain_tab_sticks_out_of_the_chosen_side(fonts):
+    with_kc = build_shape_clicker(ShapeSpec(shape="circle", size=50, content="none", keychain_side="right"), fonts)
+    without = build_shape_clicker(ShapeSpec(shape="circle", size=50, content="none", keychain=False), fonts)
+    a, b = _part(with_kc, "body").solid.bounding_box(), _part(without, "body").solid.bounding_box()
+    assert a.max.X > b.max.X + 5 and abs(a.max.Y - b.max.Y) < 0.1
+    assert validate(with_kc).passed
