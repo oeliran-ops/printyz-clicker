@@ -130,6 +130,8 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
 
     def page(request: Request, name: str, **ctx):
         ctx.setdefault("contact", db.get("contact", {}))
+        ctx.setdefault("pricing", db.get("pricing", {}))
+        ctx.setdefault("base_url", s.base_url)
         return tpl.TemplateResponse(request, name, ctx)
 
     # ======================================================================== public pages
@@ -530,7 +532,8 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         pr = PricingRules.from_dict({k: form.get(f"price_{k}", v) for k, v in PricingRules().to_dict().items()})
         db.put("pricing", pr.to_dict())
         db.put("contact", {k: form.get(f"contact_{k}", "")[:2000 if k == "about" else 200] for k in
-                           ("phone", "whatsapp", "email", "instagram", "facebook", "about")})
+                           ("phone", "whatsapp", "email", "instagram", "facebook", "about",
+                            "legal_name", "business_id", "city", "delivery", "production_days")})
         db.put("payment", {k: form.get(f"pay_{k}", "").strip()[:300] for k in ("bit_phone", "bit_link", "note")})
         return RedirectResponse("/admin/settings?saved=1", 303)
 
@@ -609,6 +612,31 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         rows = [buf.getvalue()]
         return Response("\ufeff" + rows[0], media_type="text/csv",
                         headers={"Content-Disposition": "attachment; filename=subscribers.csv"})
+
+    @app.get("/contact", response_class=HTMLResponse)
+    def contact_page(request: Request):
+        return page(request, "contact.html", sent=request.query_params.get("sent"), error="")
+
+    _contact_hits: dict[str, list[float]] = {}
+
+    @app.post("/contact", response_class=HTMLResponse)
+    def contact_send(request: Request, name: str = Form(""), email: str = Form(""), message: str = Form(""),
+                     website: str = Form("")):
+        ip = request.client.host if request.client else "?"
+        recent = [t for t in _contact_hits.get(ip, []) if time.time() - t < 3600]
+        name, email, message = name.strip()[:120], email.strip()[:200], message.strip()[:4000]
+        if website:                                     # hidden field: only robots fill it
+            return RedirectResponse("/contact?sent=1", 303)
+        if len(recent) >= 5:
+            return page(request, "contact.html", sent=None, error="נשלחו כבר כמה פניות. נסו שוב בעוד שעה.")
+        if not name or "@" not in email or len(message) < 2:
+            return page(request, "contact.html", sent=None, error="נא למלא שם, אימייל ותוכן הפנייה.")
+        _contact_hits[ip] = recent + [time.time()]
+        if s.owner_email:
+            notify.send_email(s, s.owner_email, f"פנייה מהאתר — {name}",
+                              f"פנייה חדשה מהאתר\n\nשם: {name}\nאימייל: {email}\n\n{message}\n\n"
+                              f"(לחיצה על 'השב' עונה ישירות ל־{email})", reply_to=email)
+        return RedirectResponse("/contact?sent=1", 303)
 
     # registered last: a catch-all path must not shadow /admin
     @app.get("/{doc}", response_class=HTMLResponse)

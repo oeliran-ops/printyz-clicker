@@ -26,6 +26,7 @@
   {% for p in posts %}<article class="post"><h3>{{ p.title }}</h3><div class="muted" style="white-space:pre-line">{{ p.body }}</div></article>{% endfor %}
 </div></section>
 {% endif %}
+<section class="section"><div class="wrap"><div class="prose">{% include "_product_info.html" %}</div></div></section>
 {% if contact.about %}
 <section class="section"><div class="wrap"><div class="prose"><h2>עלינו</h2><p style="white-space:pre-line">{{ contact.about }}</p></div></div></section>
 {% endif %}

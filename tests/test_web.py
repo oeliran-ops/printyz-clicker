@@ -354,3 +354,26 @@ def test_bit_payment_details_reach_the_customer(client):
     track = client.get(r.json()["track_url"]).text
     assert "050-1112223" in track and o["ref"] in track and "תשלום" in track
     assert "050-1112223" in notify.OUTBOX[-1]["body"]
+
+
+def test_contact_form_emails_the_owner(client):
+    notify.OUTBOX.clear()
+    c2 = TestClient(client.app)
+    assert c2.get("/contact").status_code == 200
+    r = c2.post("/contact", data={"name": "דנה", "email": "dana@example.com", "message": "שאלה על הזמנה"},
+                follow_redirects=False)
+    assert r.status_code == 303
+    m = notify.OUTBOX[-1]
+    assert m["to"] == "owner@example.com" and m["reply_to"] == "dana@example.com" and "שאלה על הזמנה" in m["body"]
+    n = len(notify.OUTBOX)
+    c2.post("/contact", data={"name": "x", "email": "x@x.com", "message": "spam", "website": "http://spam"})
+    assert len(notify.OUTBOX) == n                                   # robots filling the hidden field are ignored
+
+
+def test_pages_have_link_preview_and_legal_content(client):
+    home = client.get("/").text
+    assert 'property="og:image"' in home and "/static/og.png" in home
+    assert "גיל 8" in home and "₪5.5 לכל מקש" in home
+    assert "טובין שיוצרו במיוחד" in client.get("/terms").text
+    priv = client.get("/privacy").text
+    assert "Hetzner" in priv and "IP" in priv

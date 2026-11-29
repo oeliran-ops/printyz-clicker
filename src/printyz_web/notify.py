@@ -22,10 +22,11 @@ OUTBOX: list[dict] = []          # used by the "memory" backend (tests / local p
 
 def send_email(s: Settings, to: str, subject: str, body: str, html: str | None = None,
                attachments: list[tuple[str, bytes, str]] | None = None,
-               inline: list[tuple[str, bytes, str]] | None = None) -> None:
+               inline: list[tuple[str, bytes, str]] | None = None, reply_to: str = "") -> None:
     """inline: images shown inside the HTML body, referenced as <img src="cid:NAME">."""
     msg = {"to": to, "subject": subject, "body": body, "html": html,
-           "attachments": [a[0] for a in (attachments or [])], "inline": [i[0] for i in (inline or [])]}
+           "attachments": [a[0] for a in (attachments or [])], "inline": [i[0] for i in (inline or [])],
+           "reply_to": reply_to}
     if s.email_backend == "memory":
         OUTBOX.append(msg)
         return
@@ -36,7 +37,7 @@ def send_email(s: Settings, to: str, subject: str, body: str, html: str | None =
 
     def _send():
         try:
-            deliver(s, to, subject, body, html, attachments, inline)
+            deliver(s, to, subject, body, html, attachments, inline, reply_to)
             log.warning("email sent to %s: %s", to, subject)
         except Exception:  # noqa: BLE001 - a mail failure must never lose the order
             log.exception("email to %s failed", to)
@@ -46,11 +47,13 @@ def send_email(s: Settings, to: str, subject: str, body: str, html: str | None =
 
 def deliver(s: Settings, to: str, subject: str, body: str, html: str | None = None,
             attachments: list[tuple[str, bytes, str]] | None = None,
-            inline: list[tuple[str, bytes, str]] | None = None) -> None:
+            inline: list[tuple[str, bytes, str]] | None = None, reply_to: str = "") -> None:
     """Send one message over SMTP now (raises on failure)."""
     m = EmailMessage()
     m["From"] = s.mail_from or s.smtp_user
     m["To"] = to
+    if reply_to:
+        m["Reply-To"] = reply_to
     m["Subject"] = subject
     m.set_content(body)
     if html:

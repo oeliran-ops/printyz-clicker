@@ -134,3 +134,15 @@ h3.sub{font-size:15px;margin:12px 0 6px;color:var(--muted)}
 .linkbtn{background:none;border:none;padding:0;color:var(--accent-d);text-decoration:underline;font:inherit;cursor:pointer}
 .paybox{border:2px solid var(--accent);background:var(--accent-soft);border-radius:var(--radius);padding:12px 16px;margin:12px 0}
 .paybox h2{margin:0 0 6px;font-size:18px}
+.info h2{font-size:18px;margin:16px 0 6px}.info h2:first-child{margin-top:0}
+.info ul,.info ol{padding-inline-start:20px;margin:6px 0}
+.about-product{margin:14px 0;border:1px solid var(--line);border-radius:12px;background:#fff;padding:8px 12px}
+.about-product summary{cursor:pointer;font-weight:700;color:var(--accent-d)}
+.about-product .info{padding-top:6px}
+nav.main a.ig{display:inline-flex;align-items:center;padding:8px}
+@media (max-width:520px){
+  header.top .wrap{gap:8px}
+  nav.main{flex-wrap:nowrap;gap:0}
+  nav.main a{padding:7px 8px;font-size:15px;white-space:nowrap}
+  nav.main a.nav-home{display:none}          /* the logo is the home link */
+}

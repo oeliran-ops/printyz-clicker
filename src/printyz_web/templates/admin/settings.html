@@ -99,6 +99,14 @@
   {% endfor %}
   <label>אודות (דף הבית) <textarea name="contact_about" rows="3">{{ contact.get('about', '') }}</textarea></label>
 </fieldset>
+
+<fieldset><legend>פרטי העסק (לתקנון ולמדיניות הפרטיות)</legend>
+  <label>שם בעל העסק / שם העסק הרשמי <input type="text" name="contact_legal_name" value="{{ contact.get('legal_name', '') }}"></label>
+  <label>מספר עוסק (עוסק פטור) <input type="text" name="contact_business_id" value="{{ contact.get('business_id', '') }}" dir="ltr"></label>
+  <label>עיר (לאיסוף / כתובת למכתבים) <input type="text" name="contact_city" value="{{ contact.get('city', '') }}"></label>
+  <label>משלוח ואיסוף (מוצג בתקנון ובדף המוצר) <textarea name="contact_delivery" rows="2" placeholder="לדוגמה: איסוף עצמי מפתח תקווה ללא עלות, או משלוח בדואר רשום בתוספת ₪15">{{ contact.get('delivery', '') }}</textarea></label>
+  <label>זמן ייצור רגיל (ימי עבודה) <input type="text" name="contact_production_days" value="{{ contact.get('production_days', '') }}" placeholder="לדוגמה: 3-5"></label>
+</fieldset>
 <div class="savebar"><button class="btn primary" type="submit">שמירה</button></div>
 </form>
 <template id="card-tpl">

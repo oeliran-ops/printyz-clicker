@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}יצירת קשר — {{ site }}{% endblock %}
+{% block main %}
+<div class="wrap section" style="max-width:720px">
+  <h1>יצירת קשר</h1>
+  <p>שאלה על מוצר, הזמנה מיוחדת, מיתוג לעסק או כל דבר אחר — נשמח לשמוע.</p>
+  <div class="row" style="gap:10px;margin:10px 0 18px">
+    {% if contact.email %}<a class="btn" href="mailto:{{ contact.email }}">✉️ {{ contact.email }}</a>{% endif %}
+    {% if contact.whatsapp %}<a class="btn" href="https://wa.me/{{ contact.whatsapp }}" rel="noopener">וואטסאפ</a>{% endif %}
+    {% if contact.instagram %}<a class="btn" href="{{ contact.instagram }}" rel="noopener">אינסטגרם</a>{% endif %}
+  </div>
+  {% if sent %}<p class="ok" role="status" style="background:#e7f6ea;padding:.7rem;border-radius:10px">הפנייה נשלחה, נחזור אליך בהקדם. תודה!</p>{% endif %}
+  {% if error %}<p class="msg err" role="alert">{{ error }}</p>{% endif %}
+  <form method="post" action="/contact" class="prose" style="display:grid;gap:4px">
+    <label class="field"><span>שם</span><input type="text" name="name" required maxlength="120" autocomplete="name"></label>
+    <label class="field"><span>אימייל</span><input type="email" name="email" required maxlength="200" autocomplete="email" dir="ltr"></label>
+    <label class="field"><span>הפנייה</span><textarea name="message" rows="5" required maxlength="4000"></textarea></label>
+    <div style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap" aria-hidden="true"><input type="text" name="website" tabindex="-1" autocomplete="off"></div>
+    <button class="btn primary" type="submit">שליחה</button>
+    <p class="muted small">הפרטים משמשים רק למענה על הפנייה. <a href="/privacy">מדיניות הפרטיות</a></p>
+  </form>
+</div>
+{% endblock %}
