@@ -254,10 +254,21 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                 else:
                     icons.append({"id": i, "name": SYMBOLS[i][0], "svg": sketch_to_svg(symbol_sketch(i))})
         uniq = {i["id"]: i for i in icons}
-        return {"colors": base["colors"], "defaults": base["defaults"], "fonts": base["fonts"],
+        keep = set(shape.shape_fonts(pol))
+        return {"colors": base["colors"], "defaults": base["defaults"],
+                "fonts": [f for f in base["fonts"] if f["id"] in keep],
                 "keychain": base["keychain"], "shapes": shapes, "shape_categories": SHAPE_CATEGORIES,
                 "icons": list(uniq.values()), "icon_categories": cats, "min_size": MIN_SIZE, "max_size": MAX_SIZE,
                 "bands": shape.bands(pricing()), "svg_upload": True}
+
+    @app.post("/api/shape/image")
+    async def api_shape_image(request: Request, file: UploadFile = File(...), invert: str = Form("")):
+        """A customer's picture -> a one-colour SVG drawing (background removed), shown before use."""
+        data = await file.read(shape.MAX_IMAGE_BYTES + 1)
+        try:
+            return await in_pool(shape.image_to_svg, data, invert == "1")
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
 
     @app.post("/api/shape/preview")
     async def api_shape_preview(request: Request):

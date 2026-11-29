@@ -42,6 +42,18 @@ def shape_price(size: float, pricing_d: dict | None) -> tuple[float, list[tuple[
     return amount, [(f"קליקר צורה עד {top:g} מ״מ (כולל מחזיק)", amount)]
 
 
+# fonts that look almost the same as another one in the list are left out of the shape clicker, so the
+# customer chooses between styles that really differ (the name clicker keeps the owner's full list)
+SIMILAR_FONTS = {"Heebo": "Rubik", "Assistant": "Rubik", "IBM Plex Sans Hebrew": "Rubik", "Noto Sans Hebrew": "Rubik"}
+
+
+def shape_fonts(policy: CustomerPolicy) -> list[str]:
+    reg = fonts()
+    allowed = policy.fonts or [f.id for f in reg.customer_fonts()]
+    fams = {reg.fonts[i].family for i in allowed if i in reg.fonts}
+    return [i for i in allowed if i in reg.fonts and SIMILAR_FONTS.get(reg.fonts[i].family) not in fams]
+
+
 def clean_svg(text: str) -> str:
     """Accept only a plain SVG document: bounded size, no DOCTYPE / entities / scripts."""
     if not isinstance(text, str) or not text.strip():
@@ -83,11 +95,14 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
         except (TypeError, ValueError):
             return default
 
-    spec.scale_pct = num("scale_pct", 20, 100, 70)
+    from printyz_clicker.geometry.shape_clicker import MAX_SCALE_PCT
+
+    spec.scale_pct = num("scale_pct", 20, MAX_SCALE_PCT, 70)
     spec.offset_x, spec.offset_y = num("offset_x", -35, 35, 0), num("offset_y", -35, 35, 0)
     spec.rotation = num("rotation", -180, 180, 0)
     svg = ""
     custom = library_icons(lib)
+    spec.with_text = bool(data.get("with_text")) and spec.content in ("icon", "svg")
     if spec.content == "icon":
         icon = str(data.get("icon", "star"))
         if icon in custom:
@@ -97,21 +112,20 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
             spec.icon = icon
         else:
             spec.icon = "star"
-    elif spec.content == "text":
-        lines = [ln.strip()[:20] for ln in str(data.get("text", "")).splitlines() if ln.strip()][:3]
-        spec.text = "\n".join(lines)
-        if not spec.text:
-            errors.append("הקלידו טקסט.")
-        allowed = policy.fonts or [f.id for f in fonts().customer_fonts()]
-        fid = data.get("font") if data.get("font") in allowed else (allowed[0] if allowed else "gf:rubik-700")
-        f = fonts().fonts.get(fid)
-        spec.font_path = str(f.path) if f else ""
-        spec.icon = fid                          # remembered for the order summary
     elif spec.content == "svg":
         try:
             svg = clean_svg(data.get("svg", ""))
         except ValueError as e:
             errors.append(str(e))
+    if spec.content == "text" or spec.with_text:
+        lines = [ln.strip()[:20] for ln in str(data.get("text", "")).splitlines() if ln.strip()][:3]
+        spec.text = "\n".join(lines)
+        if not spec.text and spec.content == "text":
+            errors.append("הקלידו טקסט.")
+        allowed = shape_fonts(policy)
+        fid = data.get("font") if data.get("font") in allowed else (allowed[0] if allowed else "gf:rubik-700")
+        f = fonts().fonts.get(fid)
+        spec.font_path, spec.font_id = (str(f.path) if f else ""), fid
     if spec.shape == "outline" and spec.content == "none":
         spec.shape = "circle"
     from printyz_clicker.geometry.shape_clicker import effective_size
@@ -170,11 +184,10 @@ def preview(data: dict, policy_d: dict, pricing_d: dict, lib: list[dict]) -> dic
 
 def project_dict(spec, svg: str) -> dict:
     """What an order stores to rebuild the exact clicker later (Bambu export, admin)."""
-    d = {k: getattr(spec, k) for k in ("shape", "size", "content", "icon", "text", "scale_pct", "offset_x",
-                                       "offset_y", "rotation", "plate_color", "content_color", "body_color",
-                                       "keychain", "keychain_side")}
-    font_id = spec.icon if spec.content == "text" else ""
-    return {"product": "shape", "spec": d, "font": font_id, "svg": svg}
+    d = {k: getattr(spec, k) for k in ("shape", "size", "content", "with_text", "icon", "text", "scale_pct",
+                                       "offset_x", "offset_y", "rotation", "plate_color", "content_color",
+                                       "body_color", "keychain", "keychain_side", "font_id")}
+    return {"product": "shape", "spec": d, "font": spec.font_id, "svg": svg}
 
 
 def spec_from_project(project_d: dict):
@@ -194,6 +207,10 @@ def summary(spec, policy: CustomerPolicy, lib: list[dict]) -> dict:
     shape_name = "מתאר העיצוב" if spec.shape == "outline" else SHAPES[spec.shape][0]
     if spec.content == "text":
         what = spec.text.replace("\n", " / ")
+    elif spec.with_text and spec.text:
+        what = spec.text.replace("\n", " / ") + " + " + (
+            library_icons(lib).get(spec.icon, {}).get("name") or SYMBOLS.get(spec.icon, ("ציור",))[0]
+            if spec.content == "icon" or spec.icon in library_icons(lib) else "ציור")
     elif spec.icon in library_icons(lib):
         what = library_icons(lib)[spec.icon].get("name", "אייקון")
     elif spec.content == "icon":
@@ -259,3 +276,77 @@ def svg_thumb(svg: str) -> str:
     if not sk.faces():
         raise ValueError("לא נמצאו צורות מלאות בקובץ.")
     return sketch_to_svg(sk)
+
+
+MAX_IMAGE_BYTES = 6 * 1024 * 1024
+
+
+def image_to_svg(data: bytes, invert: bool = False) -> dict:
+    """A customer's picture (PNG / JPG / WEBP) -> one-colour SVG for the inlay.
+
+    The background is removed: transparent pixels if the picture has transparency, otherwise the colour
+    of the picture's corners. What is left is traced (contourpy) and simplified (Clipper), so the result
+    goes through exactly the same checks as an uploaded SVG. Returns {"svg", "preview"} or raises
+    ValueError with a readable message."""
+    import base64
+    import io
+
+    import manifold3d as m
+    import numpy as np
+    from contourpy import contour_generator
+    from PIL import Image, ImageFilter, ImageOps
+
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ValueError("התמונה גדולה מדי (עד 6MB).")
+    Image.MAX_IMAGE_PIXELS = 40_000_000                    # refuse decompression bombs
+    try:
+        img = Image.open(io.BytesIO(data))
+        img = ImageOps.exif_transpose(img)
+        img.load()
+    except Exception as e:  # noqa: BLE001
+        raise ValueError("לא הצלחנו לקרוא את התמונה. נסו PNG או JPG.") from e
+    img.thumbnail((320, 320))
+    rgba = np.asarray(img.convert("RGBA")).astype(np.int16)
+    alpha = rgba[..., 3]
+    if (alpha < 200).mean() > 0.02:                        # transparent background
+        mask = alpha >= 128
+    else:                                                  # background = the corners' colour
+        rgb = rgba[..., :3]
+        corners = np.concatenate([rgb[:4, :4].reshape(-1, 3), rgb[:4, -4:].reshape(-1, 3),
+                                  rgb[-4:, :4].reshape(-1, 3), rgb[-4:, -4:].reshape(-1, 3)])
+        bg = np.median(corners, axis=0)
+        mask = np.abs(rgb - bg).sum(axis=2) > 90
+    if invert:
+        mask = ~mask
+    clean = Image.fromarray((mask * 255).astype(np.uint8)).filter(ImageFilter.MedianFilter(3))
+    z = np.pad(np.asarray(clean).astype(float) / 255.0, 1)
+    if (z > 0.5).mean() < 0.005:
+        raise ValueError("לא נמצא ציור בתמונה. נסו תמונה עם רקע אחיד או שקוף, או לחצו על 'הפוך צבעים'.")
+    gen = contour_generator(z=z[::-1], fill_type="OuterOffset")      # flip: image rows go down
+    loops = []
+    for pts, offs in zip(*gen.filled(0.5, 1.5)):
+        for a, b in zip(offs[:-1], offs[1:]):
+            if b - a >= 4:
+                loops.append(pts[a:b].tolist())
+    if not loops:
+        raise ValueError("לא נמצא ציור בתמונה.")
+    xs = m.CrossSection(loops, m.FillRule.EvenOdd).simplify(0.6)
+    h = z.shape[0]
+    d, n = [], 0
+    for poly in xs.to_polygons():
+        if len(poly) < 3:
+            continue
+        ar = 0.5 * abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(poly, list(poly[1:]) + [poly[0]])))
+        if ar < 6:                                         # specks (pixels)
+            continue
+        d.append("M" + " L".join(f"{x:.1f} {h - y:.1f}" for x, y in poly) + " Z")
+        n += 1
+    if not d or n > 300:
+        raise ValueError("התמונה מורכבת מדי להדפסה. נסו ציור פשוט יותר.")
+    w = z.shape[1]
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">'
+           f'<path fill="#000" fill-rule="evenodd" d="{" ".join(d)}"/></svg>')
+    prev = Image.fromarray((mask * 255).astype(np.uint8))
+    buf = io.BytesIO()
+    ImageOps.invert(prev.convert("L")).save(buf, "PNG")
+    return {"svg": svg, "preview": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()}

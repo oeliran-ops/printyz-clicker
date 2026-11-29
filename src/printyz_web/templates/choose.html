@@ -8,8 +8,8 @@
       <img class="img" src="{{ asset('img/choose_shape.png') }}" alt="קליקר בצורת לב עם אייקון" width="600" height="450">
       <div class="body">
         <h2>קליקר צורה</h2>
-        <p>מתג אחד מתחת לצורה שאתם בוחרים: לב, כוכב, עיגול, מגן דוד ועוד. עליה אייקון, טקסט או קובץ SVG משלכם.</p>
-        <p class="muted small">{% set lo = namespace(v=20) %}{% for b in bands %}{{ lo.v }}–{{ '%g' % b[0] }} מ״מ ₪{{ '%g' % b[1] }}{% if not loop.last %} · {% endif %}{% set lo.v = (b[0] + 1)|int %}{% endfor %} · מחזיק מפתחות כלול</p>
+        <p>כפתור אחד בצורה שתבחרו – לב, כוכב, עיגול, מגן דוד ועוד, או בצורת השם עצמו. עליו אייקון, טקסט או ציור משלכם.</p>
+        <p class="muted small">₪{{ '%g' % (bands|map('last')|min) }}–{{ '%g' % (bands|map('last')|max) }}, לפי הגודל · מחזיק מפתחות כלול</p>
         <span class="btn primary">לעיצוב קליקר צורה</span>
       </div>
     </a>

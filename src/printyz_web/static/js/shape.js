@@ -3,7 +3,8 @@
 import { $, $$, el, optionGroup, swatchRow } from "pz-ui";
 import { createViewer } from "pz-viewer";
 
-const KINDS = { icon: "אייקון", text: "טקסט", svg: "SVG", none: "ללא" };
+const KINDS = { icon: "אייקון", icon_text: "אייקון + טקסט", text: "טקסט", svg: "תמונה", none: "ללא" };
+const OUTLINE_NAME = "בצורת העיצוב";
 const SIDES = { top: "למעלה", bottom: "למטה", right: "ימין", left: "שמאל" };
 const STORE = "printyz.shape.design.v1";
 
@@ -66,20 +67,26 @@ function update(now) {
 }
 
 function design() {
-  return { shape: state.shape, size: state.size, content: state.content, icon: state.icon,
+  return { shape: state.shape, size: state.size, content: state.content === "icon_text" ? "icon" : state.content,
+    with_text: state.content === "icon_text", icon: state.icon,
     text: state.lines.join("\n"), font: state.font, svg: state.content === "svg" ? state.svg : "",
     scale_pct: state.scale_pct, rotation: state.rotation, offset_x: state.offset_x, offset_y: state.offset_y,
     colors: state.colors, keychain: state.keychain, show_switch: view.show_switch };
 }
 
+// One request at a time: while the server is building, further changes only mark the design dirty, and
+// the latest design is sent once the build is done - no queue of stale builds while the customer types.
+let inFlight = false, dirty = false;
 async function requestPreview() {
+  if (inFlight) { dirty = true; return; }
+  inFlight = true; dirty = false;
   const my = ++seq;
   $("#busy").classList.add("on");
   try {
     const r = await fetch("/api/shape/preview", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(design()) });
     const data = await r.json();
-    if (my !== seq) return;
+    if (my !== seq || dirty) return;          // a newer design is waiting: skip drawing this one
     showMessages(data.errors, data.warnings);
     if (data.parts.length) viewer.showParts(data.parts);
     if (data.size && data.size !== state.size) {        // the server raised it to the shape's minimum
@@ -91,7 +98,9 @@ async function requestPreview() {
   } catch (e) {
     showMessages(["אין חיבור לשרת — נסו שוב."], []);
   } finally {
-    if (my === seq) $("#busy").classList.remove("on");
+    inFlight = false;
+    if (dirty) requestPreview();
+    else if (my === seq) $("#busy").classList.remove("on");
   }
 }
 
@@ -121,7 +130,7 @@ function slider(id, key, after) {
 function renderShapes() {
   const box = $("#shape-cats");
   box.replaceChildren();
-  const groups = [{ name: "", items: [{ id: "outline", name: "מתאר העיצוב",
+  const groups = [{ name: "", items: [{ id: "outline", name: OUTLINE_NAME,
     svg: '<svg viewBox="0 0 24 24" fill="none" stroke="#2B2F36" stroke-width="1.6" stroke-dasharray="2.5 2"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/></svg>' }] }];
   for (const [cid, cname] of Object.entries(cfg.shape_categories)) {
     groups.push({ name: cname, items: cfg.shapes.filter((s) => s.category === cid) });
@@ -134,16 +143,24 @@ function renderShapes() {
     for (const s of g.items) {
       const b = el("button", { class: "opt", type: "button", "aria-pressed": String(s.id === state.shape), title: s.name },
         [el("span", { html: s.svg }), s.name]);
-      b.addEventListener("click", () => { state.shape = s.id; renderShapes(); outlineMode(); applyMinSize(); update(); });
+      b.addEventListener("click", () => {
+        state.shape = s.id;
+        if (s.id === "outline" && state.content === "none") { state.content = "text"; renderKinds(); renderContent(); }
+        renderShapes(); outlineMode(); applyMinSize(); update();
+      });
       grid.append(b);
     }
     box.append(el("h3", { class: "sub" }, g.name), grid);
+    if (g === groups[0]) {
+      box.append(el("p", { class: "shape-hint" },
+        `"${OUTLINE_NAME}": הקליקר מקבל את הצורה של הטקסט או האייקון עצמם, עם מסגרת סביבם.`));
+    }
   }
 }
 
 function outlineMode() {
   const ol = state.shape === "outline";
-  $("#scale-box").hidden = ol;
+  $("#scale-box").hidden = ol || state.content === "none";
   $("#move-box").hidden = ol;
   $("#outline-note").hidden = !ol;
 }
@@ -161,24 +178,42 @@ function applyMinSize() {
 }
 function baseNote() {
   const s = cfg.shapes.find((x) => x.id === state.shape);
-  $("#base-note").textContent = s
-    ? `ה${s.name} מתחיל מ־${minSize()} מ״מ, כדי שהמתג ייכנס בתוכו. הבסיס הוא "כוס" באותה צורה, והכפתור נכנס לתוכה.`
-    : "בצורת מתאר הבסיס והכפתור עוקבים אחרי העיצוב.";
+  $("#base-note").textContent = s && minSize() > cfg.min_size
+    ? `ה${s.name} מתחיל מ־${minSize()} מ״מ, כדי שהמתג ייכנס בתוכו.`
+    : s ? "" : `ב"${OUTLINE_NAME}" הגודל הוא הצלע הארוכה של הקליקר כולו.`;
 }
 
 function renderBands() {
   baseNote();
+  const min = minSize();
   let lo = cfg.min_size;
-  $("#bands").replaceChildren(...cfg.bands.map(([top, price]) => {
-    const d = el("div", { class: state.size >= lo && state.size <= top ? "on" : "" },
-      [el("span", {}, `${lo}–${top} מ״מ`), el("span", {}, `₪${price}`)]);
+  const rows = [];
+  for (const [top, price] of cfg.bands) {
+    const from = Math.max(lo, min);
     lo = top + 1;
-    return d;
-  }));
+    if (top < min) continue;                       // sizes this shape cannot have: not shown at all
+    const on = state.size >= from && state.size <= top;
+    rows.push(el("button", { type: "button", "aria-pressed": String(on),
+      onclick: () => { setSize(from); update(); } },
+      [el("span", {}, from === top ? `${top} מ״מ` : `${from}–${top} מ״מ`), el("span", {}, `₪${price}`)]));
+  }
+  $("#bands").replaceChildren(...rows);
+}
+function setSize(v) {
+  state.size = v; $("#size").value = $("#size-n").value = v; renderBands();
 }
 
 function renderContent() {
-  for (const k of Object.keys(KINDS)) $(`#c-${k}`).hidden = state.content !== k;
+  const c = state.content;
+  $("#c-icon").hidden = !(c === "icon" || c === "icon_text");
+  $("#c-text").hidden = !(c === "text" || c === "icon_text");
+  $("#c-svg").hidden = c !== "svg";
+  $("#c-none").hidden = c !== "none";
+  $("#scale-box").hidden = c === "none" || state.shape === "outline";
+}
+function renderKinds() {
+  const kinds = Object.keys(KINDS).filter((k) => !k.startsWith("icon") || cfg.icons.length);
+  optionGroup($("#content-kind"), kinds, state.content, (k) => { state.content = k; renderContent(); update(); }, (k) => KINDS[k]);
 }
 
 function renderIcons() {
@@ -227,10 +262,17 @@ function go(step) {
   $$(".steps button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.step === step)));
   $$(".step").forEach((s) => s.classList.toggle("on", s.dataset.step === step));
   $("#next").textContent = step === "order" ? "שליחת ההזמנה" : "המשך";
+  $("#back").hidden = order.indexOf(step) === 0;
   $(".cfg").classList.toggle("ordering", step === "order");
   document.querySelector(`.steps button[data-step="${step}"]`).scrollIntoView({ inline: "center", block: "nearest" });
 }
 $$(".steps button").forEach((b) => b.addEventListener("click", () => go(b.dataset.step)));
+$("#back").addEventListener("click", () => {
+  const cur = $(".steps button[aria-selected=true]").dataset.step;
+  let i = order.indexOf(cur) - 1;
+  while (i > 0 && document.querySelector(`.steps button[data-step="${order[i]}"]`).hidden) i--;
+  go(order[Math.max(0, i)]);
+});
 $("#next").addEventListener("click", () => {
   const cur = $(".steps button[aria-selected=true]").dataset.step;
   if (cur === "order") return $("#order-form").requestSubmit();
@@ -274,9 +316,40 @@ async function init() {
   slider("size", "size", () => { renderBands(); setMoveRange(); });
   applyMinSize();
   renderBands();
-  const kinds = Object.keys(KINDS).filter((k) => k !== "icon" || cfg.icons.length);
-  optionGroup($("#content-kind"), kinds, state.content, (k) => { state.content = k; renderContent(); update(); }, (k) => KINDS[k]);
+  renderKinds();
   renderContent(); renderIcons(); renderLines(); renderFonts();
+  // a picture is traced on the server (background removed) into a one-colour drawing
+  let lastImage = null, inverted = false;
+  async function traceImage() {
+    const fd = new FormData();
+    fd.append("file", lastImage); fd.append("invert", inverted ? "1" : "");
+    $("#busy").classList.add("on");
+    try {
+      const r = await fetch("/api/shape/image", { method: "POST", body: fd });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.detail || "שגיאה");
+      state.svg = data.svg; state.svgName = lastImage.name;
+      $("#img-preview").src = data.preview; $("#img-preview").hidden = false;
+      $("#img-invert").hidden = false;
+      $("#svg-name").textContent = `תמונה: ${lastImage.name}`;
+      update(true);
+    } catch (e) {
+      showMessages([String(e.message || e)], []);
+      $("#busy").classList.remove("on");
+    }
+  }
+  $("#img-file").addEventListener("change", (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (file.size > 6 * 1024 * 1024) { showMessages(["התמונה גדולה מדי (עד 6MB)."], []); return; }
+    lastImage = file; inverted = false; $("#img-invert").setAttribute("aria-pressed", "false");
+    traceImage();
+  });
+  $("#img-invert").addEventListener("click", () => {
+    if (!lastImage) return;
+    inverted = !inverted; $("#img-invert").setAttribute("aria-pressed", String(inverted));
+    traceImage();
+  });
   $("#add-line").addEventListener("click", () => { if (state.lines.length < 3) state.lines.push(""); renderLines(); });
   $("#svg-name").textContent = state.svgName ? `קובץ נוכחי: ${state.svgName}` : "";
   $("#svg-file").addEventListener("change", async (e) => {
@@ -285,6 +358,7 @@ async function init() {
     if (file.size > 200000) { showMessages(["קובץ ה־SVG גדול מדי (עד 200KB)."], []); return; }
     state.svg = await file.text(); state.svgName = file.name;
     $("#svg-name").textContent = `קובץ נוכחי: ${file.name}`;
+    $("#img-preview").hidden = true; $("#img-invert").hidden = true; lastImage = null;
     update();
   });
 

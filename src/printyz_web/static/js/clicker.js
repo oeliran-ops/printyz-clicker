@@ -78,14 +78,19 @@ function update() {
   timer = setTimeout(requestPreview, 300);
 }
 
+// One request at a time: while the server is building, further changes only mark the design dirty, and
+// the latest design is sent once the build is done - no queue of stale builds while the customer types.
+let inFlight = false, dirty = false;
 async function requestPreview() {
+  if (inFlight) { dirty = true; return; }
+  inFlight = true; dirty = false;
   const my = ++seq;
   $("#busy").classList.add("on");
   try {
     const r = await fetch("/api/preview", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(design()) });
     const data = await r.json();
-    if (my !== seq) return;                    // a newer request is on its way
+    if (my !== seq || dirty) return;          // a newer design is waiting: skip drawing this one
     lastPreview = data;
     showMessages(data.errors, data.warnings);
     if (data.parts.length) showParts(data.parts);
@@ -96,7 +101,9 @@ async function requestPreview() {
   } catch (e) {
     showMessages(["אין חיבור לשרת — נסו שוב."], []);
   } finally {
-    if (my === seq) $("#busy").classList.remove("on");
+    inFlight = false;
+    if (dirty) requestPreview();
+    else if (my === seq) $("#busy").classList.remove("on");
   }
 }
 
@@ -131,10 +138,17 @@ function go(step) {
   $$(".steps button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.step === step)));
   $$(".step").forEach((s) => s.classList.toggle("on", s.dataset.step === step));
   $("#next").textContent = step === "order" ? "שליחת ההזמנה" : "המשך";
+  $("#back").hidden = order.indexOf(step) === 0;
   $(".cfg").classList.toggle("ordering", step === "order");
   document.querySelector(`.steps button[data-step="${step}"]`).scrollIntoView({ inline: "center", block: "nearest" });
 }
 $$(".steps button").forEach((b) => b.addEventListener("click", () => go(b.dataset.step)));
+$("#back").addEventListener("click", () => {
+  const cur = $(".steps button[aria-selected=true]").dataset.step;
+  let i = order.indexOf(cur) - 1;
+  while (i > 0 && document.querySelector(`.steps button[data-step="${order[i]}"]`).hidden) i--;
+  go(order[Math.max(0, i)]);
+});
 $("#next").addEventListener("click", () => {
   const cur = $(".steps button[aria-selected=true]").dataset.step;
   if (cur === "order") return $("#order-form").requestSubmit();

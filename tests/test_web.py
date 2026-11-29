@@ -388,7 +388,7 @@ TRIANGLE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d=
 def test_chooser_and_both_configurators(client):
     page = client.get("/clicker").text
     assert 'href="/clicker/shape"' in page and 'href="/clicker/name"' in page
-    assert "₪15" in page and "₪30" in page                       # size bands shown up front
+    assert "₪15–30" in page and "לפי הגודל" in page             # one short price range up front
     assert "shape.js" in client.get("/clicker/shape").text
     assert "clicker.js" in client.get("/clicker/name").text
     for js in ("shape.js", "viewer.js", "ui.js"):
@@ -473,3 +473,36 @@ def test_admin_icon_library_and_shape_bands(client):
     client.post("/admin/settings", data=data)
     assert client.get("/api/shape/config").json()["bands"] == [[40.0, 18.0], [70.0, 28.0]]
     assert client.post("/api/shape/preview", json=SHAPE | {"size": 45}).json()["price"] == 28
+
+
+def test_customer_picture_becomes_a_printable_drawing(client):
+    import io
+
+    from PIL import Image, ImageDraw
+
+    im = Image.new("RGB", (400, 300), "white")
+    ImageDraw.Draw(im).ellipse((100, 50, 300, 250), fill=(20, 20, 20))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG")
+    r = client.post("/api/shape/image", files={"file": ("cat.jpg", buf.getvalue(), "image/jpeg")})
+    assert r.status_code == 200, r.text
+    svg = r.json()["svg"]
+    assert svg.startswith("<svg") and r.json()["preview"].startswith("data:image/png")
+    p = client.post("/api/shape/preview", json=SHAPE | {"content": "svg", "svg": svg}).json()
+    assert p["errors"] == [] and any(x["role"] == "legend" for x in p["parts"])
+    bad = client.post("/api/shape/image", files={"file": ("x.jpg", b"not an image", "image/jpeg")})
+    assert bad.status_code == 400
+
+
+def test_icon_with_text_and_shape_fonts(client):
+    r = client.post("/api/shape/preview", json=SHAPE | {"with_text": True, "text": "נועה", "font": "gf:rubik-700",
+                                                        "size": 50}).json()
+    assert r["errors"] == []
+    names = {f["family"] for f in client.get("/api/shape/config").json()["fonts"]}
+    assert "Rubik" in names and "Heebo" not in names                # near-duplicates left out
+
+
+def test_button_top_is_thick_enough_for_an_inlay():
+    from printyz_clicker.config.mechanical import SHAPE_CLICKER
+
+    assert SHAPE_CLICKER.top >= 2.3 and SHAPE_CLICKER.shell == 1.4
