@@ -33,9 +33,22 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
     s = settings or Settings()
     db = DB(s.db_path)
     if db.get("policy") is None:                       # first start: the developer's customer policy
-        db.put("policy", CustomerPolicy.load(policy_path()).to_dict())
+        pol0 = CustomerPolicy.load(policy_path())
+        pol0.keycap_styles = [k for k in pol0.keycap_styles if k in ("standard", "low_profile")] or ["standard"]
+        pol0.legend_modes = ["flush"]                  # website starts with flat colour legends only
+        db.put("policy", pol0.to_dict())
     if db.get("pricing") is None:
         db.put("pricing", PricingRules().to_dict())
+    if not db.get("applied_2026_11_29"):
+        # owner's request (once): ₪5.5 per key, keychain +₪1, regular + low keycaps, flat legends only.
+        # Later changes in the admin are kept - this never runs again.
+        pr0 = db.get("pricing") | {"per_key": 5.5, "keychain_extra": 1.0}
+        db.put("pricing", pr0)
+        p0 = db.get("policy")
+        p0["keycap_styles"] = [k for k in p0.get("keycap_styles", []) if k in ("standard", "low_profile")] or ["standard"]
+        p0["legend_modes"] = ["flush"]
+        db.put("policy", p0)
+        db.put("applied_2026_11_29", True)
     if workers is None:
         import multiprocessing as mp
 

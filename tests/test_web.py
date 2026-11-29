@@ -55,14 +55,15 @@ def test_public_pages(client):
 def test_config_lists_only_stock_and_prices(client):
     cfg = client.get("/api/config").json()
     assert cfg["colors"] and all(c["hex"].startswith("#") for c in cfg["colors"])
-    assert cfg["pricing"]["per_key"] == 6.0
+    assert cfg["pricing"]["per_key"] == 5.5 and cfg["pricing"]["keychain_extra"] == 1.0
+    assert cfg["keycaps"] == ["standard", "low_profile"] and cfg["modes"] == ["flush"]
     assert cfg["fonts"] and cfg["max_keys"] <= 10
 
 
 def test_preview_builds_real_meshes_and_prices(client):
     r = client.post("/api/preview", json=DESIGN).json()
     assert r["errors"] == []
-    assert r["price"] == 18.0                      # 3 keys x 6
+    assert r["price"] == 16.5                      # 3 keys x 5.5
     assert len(r["keys"]) == 3
     body = [p for p in r["parts"] if p["role"] == "body"][0]
     pos = np.frombuffer(base64.b64decode(body["positions"]), np.float32).reshape(-1, 3)
@@ -285,3 +286,28 @@ def test_arrows_wasd_and_grid_layouts(client):
     assert r["errors"] == [] and len(r["keys"]) == 5
     caps = [p for p in r["parts"] if p["role"] == "cap"]
     assert len(caps) == 6                                   # 2x3 grid: the free cell gets a blank key
+
+
+def test_keychain_adds_one_shekel():
+    from printyz_web.pricing import PricingRules, price
+    from printyz_web.engine import sanitize
+    from printyz_clicker.config.customer_policy import CustomerPolicy
+
+    p, _ = sanitize(DESIGN | {"keychain": {"enabled": True}}, CustomerPolicy())
+    total, lines = price(p, PricingRules())
+    assert total == 3 * 5.5 + 1.0 and any("מחזיק" in label for label, _ in lines)
+
+
+def test_one_time_update_of_live_settings(tmp_path):
+    from printyz_web.db import DB
+
+    s = Settings(data_dir=tmp_path, admin_password="x", secret_key="k" * 32, email_backend="memory")
+    db = DB(s.db_path)                                  # a live site from before the change
+    db.put("pricing", {"per_key": 6.0, "keychain_extra": 0.0, "base": 0.0})
+    db.put("policy", {"keycap_styles": ["standard", "low_profile", "thocky"], "legend_modes": ["flush", "raised", "engraved"]})
+    create_app(s, workers=ThreadPoolExecutor(1))
+    assert db.get("pricing")["per_key"] == 5.5 and db.get("pricing")["keychain_extra"] == 1.0
+    assert db.get("policy")["keycap_styles"] == ["standard", "low_profile"] and db.get("policy")["legend_modes"] == ["flush"]
+    db.put("pricing", db.get("pricing") | {"per_key": 7.0})   # owner changes it later in the admin...
+    create_app(s, workers=ThreadPoolExecutor(1))
+    assert db.get("pricing")["per_key"] == 7.0                # ...and a restart keeps the owner's value

@@ -7,10 +7,10 @@ from dataclasses import asdict, dataclass, fields
 
 @dataclass
 class PricingRules:
-    per_key: float = 6.0            # every key on the clicker
+    per_key: float = 5.5            # every key on the clicker (letter, symbol or blank)
     base: float = 0.0               # fixed amount per clicker
     symbol_extra: float = 0.0       # per symbol key
-    keychain_extra: float = 0.0
+    keychain_extra: float = 1.0
     texture_extra: float = 0.0      # any texture other than smooth
     raised_extra: float = 0.0       # raised lettering
     extra_colour: float = 0.0       # per colour beyond 3

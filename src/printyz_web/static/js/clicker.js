@@ -324,6 +324,7 @@ async function init() {
   renderFonts();
 
   optionGroup($("#modes"), cfg.modes, state.mode, (m) => { state.mode = m; update(); }, (m) => NAMES.modes[m] || m);
+  $("#modes-box").hidden = cfg.modes.length < 2;          // one style only: nothing to choose
   optionGroup($("#keycaps"), cfg.keycaps, state.keycap, (k) => { state.keycap = k; update(); },
     (k) => [el("img", { src: `/thumbs/keycap_${k}.png`, alt: "" }), NAMES.keycaps[k] || k]);
   const layoutNote = () => {
