@@ -604,3 +604,18 @@ def test_bottom_text_is_a_developer_option(client):
         assert client.get("/api/shape/config").json()["features"]["bottom_text"] is True
     finally:
         client.app.state.db.put("shape_features", {})
+
+
+def test_owner_can_stop_mails_to_a_broken_address(client):
+    csrf, _ = login(client)
+    r = client.post("/api/orders", json={"design": DESIGN, "customer": new_customer() | {"email": "broken@example.com"}})
+    o = client.app.state.db.order_by_token(r.json()["track_url"].rsplit("/", 1)[1])
+    client.post(f"/admin/orders/{o['id']}", data={"action": "block_email", "csrf": csrf})
+    assert "לא שולחים מיילים" in client.get(f"/admin/orders/{o['id']}").text
+    notify.OUTBOX.clear()
+    client.post(f"/admin/orders/{o['id']}", data={"action": "approve", "csrf": csrf, "final_price": "20"})
+    assert not any(m["to"] == "broken@example.com" for m in notify.OUTBOX)      # no mail, so no bounce
+    client.post("/api/orders", json={"design": DESIGN, "customer": new_customer() | {"email": "broken@example.com"}})
+    assert not any(m["to"] == "broken@example.com" for m in notify.OUTBOX)      # also for her next order
+    client.post(f"/admin/orders/{o['id']}", data={"action": "unblock_email", "csrf": csrf})
+    assert "לא שולחים מיילים" not in client.get(f"/admin/orders/{o['id']}").text

@@ -38,6 +38,15 @@ document.querySelectorAll("a.saveas").forEach((a) => a.addEventListener("click",
   <div class="card prose">
     <p><strong>לקוח:</strong> {{ o.name }}</p>
     <p><strong>טלפון:</strong> <a href="tel:{{ o.phone }}">{{ o.phone }}</a> · <strong>אימייל:</strong> <a href="mailto:{{ o.email }}">{{ o.email }}</a></p>
+    <form method="post" class="row" style="margin:-.3rem 0 .6rem">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if mail_blocked %}
+      <span class="muted small">⚠️ לא שולחים מיילים לכתובת הזו (סומנה כלא עובדת) – עדכנו את הלקוח בוואטסאפ.</span>
+      <button class="btn" name="action" value="unblock_email">לחזור לשלוח מיילים</button>
+      {% else %}
+      <button class="btn" name="action" value="block_email" onclick="return confirm('להפסיק לשלוח מיילים לכתובת הזו? (גם בהזמנות הבאות שלה)')">המייל של הלקוח לא עובד – להפסיק לשלוח אליו</button>
+      {% endif %}
+    </form>
     <p><strong>דיוור:</strong> {{ 'כן' if o.marketing else 'לא' }}</p>
     <p><strong>הערות:</strong> {{ o.notes or '—' }}</p>
     <p><strong>מוצר:</strong> {{ order_label(o) }}</p>

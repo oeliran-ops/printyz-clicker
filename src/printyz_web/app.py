@@ -424,6 +424,8 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         body = (f"<h2 style='margin:0'>קיבלנו את ההזמנה שלך {o['ref']}</h2><p>שלום {e['name']},</p>{img}"
                 f"<p>{label} · ₪{o['price']:g}<br>נבדוק את ההזמנה ונשלח לך אישור וקישור לתשלום.</p>"
                 + btn.format(u=track_url, t="מעקב אחרי ההזמנה") + f"<p style='color:#5f6b7a'>{H.escape(s.site_name)}</p>")
+        if mail_blocked(o["email"]):
+            return
         notify.send_email(s, o["email"], f"קיבלנו את ההזמנה שלך {o['ref']} — {s.site_name}",
                           f"שלום {o['name']},\n\nקיבלנו את ההזמנה שלך ({order_label(o)}, "
                           f"₪{o['price']:g}).\nמעקב אחרי ההזמנה: {track_url}\n\n{s.site_name}",
@@ -496,8 +498,11 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         if not o:
             raise HTTPException(404)
         msg = customer_message(o)
+        blocked = mail_blocked(o["email"])
+        if blocked and not msg:                  # no mail goes out: WhatsApp is the way to reach them
+            msg = f"שלום {o['name']}, קיבלנו את ההזמנה שלך {o['ref']}. מעקב: {s.base_url}/order/{o['token']}"
         return admin_page(request, "admin/order.html", o=o, wa=notify.wa_link(o["phone"], msg) if msg else "",
-                          track=f"{s.base_url}/order/{o['token']}")
+                          track=f"{s.base_url}/order/{o['token']}", mail_blocked=blocked)
 
     @app.get("/admin/orders/{oid}/file")
     def admin_order_file(request: Request, oid: int):
@@ -548,9 +553,13 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
             return f"שלום {name}, לגבי ההזמנה {o['ref']}: {o['admin_note'] or 'נשמח לדבר איתך על ההזמנה.'}"
         return ""
 
+    def mail_blocked(email: str) -> bool:
+        """Addresses the owner marked as not working: no more mails to them (and so no bounce notices)."""
+        return (email or "").strip().lower() in db.get("blocked_emails", [])
+
     def email_customer(o: dict) -> None:
         msg = customer_message(o)
-        if msg:
+        if msg and not mail_blocked(o["email"]):
             notify.send_email(s, o["email"], f"עדכון להזמנה {o['ref']}: {STATUSES.get(o['status'])} — {s.site_name}",
                               msg + f"\n\n{s.site_name}")
 
@@ -594,6 +603,12 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
             o = db.update_order(oid, status=action, note=STATUSES[action], **f)
         elif action == "note":
             o = db.update_order(oid, **f)
+        elif action in ("block_email", "unblock_email"):
+            blocked = [e for e in db.get("blocked_emails", []) if e != o["email"].strip().lower()]
+            if action == "block_email":
+                blocked.append(o["email"].strip().lower())
+            db.put("blocked_emails", blocked)
+            return RedirectResponse(f"/admin/orders/{oid}", 303)
         else:
             raise HTTPException(400)
         if action in ("approve", "reject", "production", "ready"):
