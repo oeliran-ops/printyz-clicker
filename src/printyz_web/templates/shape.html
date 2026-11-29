@@ -6,9 +6,8 @@
 {% block main %}
 {% set I = {
   'shape': '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/>',
-  'size': '<path d="M4 20 20 4M4 20v-6M4 20h6M20 4h-6M20 4v6"/>',
+  'font': '<path d="M3 19 8 5l5 14M5 14h6"/><path d="M15.5 12.5a2.5 2.5 0 1 1 0 5h-.5a2 2 0 0 1 0-4h3V19"/>',
   'content': '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9Z"/>',
-  'position': '<path d="M12 3v18M3 12h18M12 3l-2.5 2.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5M3 12l2.5-2.5M3 12l2.5 2.5M21 12l-2.5-2.5M21 12l-2.5 2.5"/>',
   'colors': '<path d="M12 3a9 9 0 1 0 0 18c1.1 0 2-.9 2-2 0-1.4-1-1.6-1-2.6 0-1.1.9-1.9 2-1.9h2.3A3.7 3.7 0 0 0 21 10.8C21 6.5 17 3 12 3Z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10" cy="7" r="1.2"/><circle cx="15" cy="7" r="1.2"/>',
   'keychain': '<circle cx="8" cy="8" r="4.5"/><path d="M11.2 11.2 20 20M15.5 15.5l2-2M18 18l2-2"/>',
   'order': '<path d="M5 12.5 10 17.5 19.5 7"/>'} %}
@@ -21,9 +20,8 @@
 <div class="cfg">
   <nav class="steps rail" role="tablist" aria-label="קטגוריות העיצוב">
     {{ tab('shape', 'צורה', true) }}
-    {{ tab('size', 'גודל') }}
     {{ tab('content', 'עיצוב') }}
-    {{ tab('position', 'מיקום') }}
+    {{ tab('font', 'גופן', id='tab-font') }}
     {{ tab('colors', 'צבעים') }}
     {{ tab('keychain', 'מחזיק', id='tab-keychain') }}
     {{ tab('order', 'הזמנה') }}
@@ -51,7 +49,7 @@
       <div id="outline-text" hidden>
         <h3 class="sub">הטקסט שיקבע את הצורה</h3>
         <div id="lines-shape"></div>
-        <label class="field"><span>גופן</span><select id="font-shape" class="select"></select></label>
+        <button class="opt font-link" type="button" id="font-shape"><span class="lbl">גופן:</span> <span id="font-shape-name"></span> ←</button>
         <p class="muted small">הקליקר מקבל את צורת הכיתוב בגופן שבחרתם. אפשר להחליף לאייקון או לציור במסך "עיצוב".</p>
       </div>
       <details class="about-product"><summary>מה זה קליקר צורה?</summary>
@@ -64,25 +62,16 @@
       <p class="muted small">העיצוב נשמר כל עוד אתם גולשים באתר. <button type="button" class="linkbtn" id="reset-design">להתחיל עיצוב חדש</button></p>
     </div>
 
-    <div class="step" data-step="size" role="tabpanel">
-      <h2>גודל הצורה</h2>
-      {{ slider('size', 'הצלע הארוכה של הצורה', 20, 70, 1, 'מ״מ') }}
-      <div class="bands" id="bands" aria-label="מחיר לפי גודל"></div>
-      <p class="muted small" id="base-note"></p>
-    </div>
-
     <div class="step" data-step="content" role="tabpanel">
       <h2>מה יופיע על הצורה?</h2>
       <div class="opts" id="content-kind" style="grid-template-columns:repeat(auto-fill,minmax(104px,1fr))"></div>
-      <div id="scale-box">{{ slider('scale', 'גודל העיצוב', 20, 150, 1, '%') }}</div>
       <div id="c-icon">
         <div class="chips cat-chips" id="icon-cats" role="group" aria-label="קטגוריות אייקונים"></div>
         <div class="opts symbols" id="icons"></div>
       </div>
       <div id="c-text" hidden>
         <div id="lines"></div>
-        <h3 class="sub">גופן</h3>
-        <div class="opts fonts" id="fonts"></div>
+        <button class="opt font-link" type="button" id="font-open"><span class="lbl">גופן:</span> <span id="font-name"></span> ←</button>
       </div>
       <div id="c-image" hidden>
         <div class="hint-box">
@@ -115,10 +104,15 @@
         <p class="muted small" id="svg-name"></p>
       </div>
       <p class="muted small" id="c-none" hidden>הקליקר יהיה בצורה שבחרתם, בצבע אחד, בלי עיצוב עליו.</p>
+      <div class="sec-box">
+      <h2 class="sec">גודל הקליקר</h2>
+      {{ slider('size', 'הצלע הארוכה של הצורה', 20, 70, 1, 'מ״מ') }}
+      <div class="bands" id="bands" aria-label="מחיר לפי גודל"></div>
+      <p class="muted small" id="base-note"></p>
     </div>
-
-    <div class="step" data-step="position" role="tabpanel">
-      <h2>מיקום העיצוב</h2>
+      <div class="sec-box" id="pos-box">
+      <h2 class="sec">מיקום וגודל העיצוב</h2>
+      <div id="scale-box">{{ slider('scale', 'גודל העיצוב', 20, 150, 1, '%') }}</div>
       {{ slider('rot', 'סיבוב', -180, 180, 1, '°') }}
       <div id="move-box">
         {{ slider('ox', 'הזזה ימינה / שמאלה', -20, 20, 0.5, 'מ״מ') }}
@@ -126,6 +120,13 @@
       </div>
       <p class="muted small" id="outline-note" hidden>ב"צורה מותאמת אישית" הקליקר עוטף את העיצוב, ולכן אין הזזה בתוכו.</p>
       <button class="opt" type="button" id="reset-pos">איפוס מיקום</button>
+    </div>
+    </div>
+
+    <div class="step" data-step="font" role="tabpanel">
+      <h2>בחרו גופן</h2>
+      <p class="muted small">כל גופן מוצג עם הכיתוב שלכם. בצורה מותאמת אישית גם צורת הקליקר משתנה לפי הגופן.</p>
+      <div class="opts fonts" id="fonts"></div>
     </div>
 
     <div class="step" data-step="colors" role="tabpanel">

@@ -62,11 +62,16 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
     if workers is None:
         import multiprocessing as mp
 
-        # "spawn": forking a server process that already runs threads can deadlock the worker
-        workers = ProcessPoolExecutor(max_workers=max(1, s.workers), mp_context=mp.get_context("spawn"))
-        for _ in range(max(1, s.workers)):      # warm up: import OCC + load fonts before the first customer
-            workers.submit(engine.warm_up)
-    pool = workers
+        # One single-process "lane" per worker. A visitor always uses the same lane, so the geometry that
+        # worker cached for their design (base, button, text outline) is reused on every change.
+        # "spawn": forking a server process that already runs threads can deadlock the worker.
+        lanes = [ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn"))
+                 for _ in range(max(1, s.workers))]
+        for lane in lanes:                      # warm up: OCC, fonts and the first shape before any customer
+            lane.submit(engine.warm_up)
+    else:
+        lanes = [workers]
+    pool = lanes[0]
 
     app = FastAPI(title=s.site_name, docs_url=None, redoc_url=None)
     import hashlib
@@ -125,9 +130,19 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
     def pricing() -> dict:
         return db.get("pricing")
 
-    async def in_pool(fn, *args):
+    _rr = [0]
+
+    async def in_pool(fn, *args, lane: int | None = None):
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(pool, partial(fn, *args))
+        if lane is None:                       # no visitor to follow: take turns
+            _rr[0] += 1
+            lane = _rr[0]
+        return await loop.run_in_executor(lanes[lane % len(lanes)], partial(fn, *args))
+
+    def visitor_lane(request: Request) -> int:
+        if "lane" not in request.session:
+            request.session["lane"] = secrets.randbelow(1 << 30)
+        return int(request.session["lane"])
 
     def page(request: Request, name: str, **ctx):
         ctx.setdefault("contact", db.get("contact", {}))
@@ -218,7 +233,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
     @app.post("/api/preview")
     async def api_preview(request: Request):
         data = await request.json()
-        return JSONResponse(await in_pool(engine.preview, data, db.get("policy"), pricing()))
+        return JSONResponse(await in_pool(engine.preview, data, db.get("policy"), pricing(), lane=visitor_lane(request)))
 
     def icon_library() -> list[dict]:
         return db.get("shape_icons", [])
@@ -283,7 +298,8 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
     @app.post("/api/shape/preview")
     async def api_shape_preview(request: Request):
         data = await request.json()
-        return JSONResponse(await in_pool(shape.preview, data, db.get("policy"), pricing(), icon_library()))
+        return JSONResponse(await in_pool(shape.preview, data, db.get("policy"), pricing(), icon_library(),
+                                          lane=visitor_lane(request)))
 
     recent_orders: dict[str, tuple[float, dict]] = {}
 
@@ -311,7 +327,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         tmp = s.data_dir / "orders" / f"tmp-{secrets.token_hex(8)}.printyz-order"
         if body.get("product") == "shape":
             res = await in_pool(shape.make_order_file, body.get("design") or {}, db.get("policy"), pricing(),
-                                icon_library(), customer, str(tmp))
+                                icon_library(), customer, str(tmp), lane=visitor_lane(request))
         else:
             res = await in_pool(engine.make_order_file, body.get("design") or {}, db.get("policy"), pricing(),
                                 customer, str(tmp))

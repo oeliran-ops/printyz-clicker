@@ -118,7 +118,9 @@ BODY_FOOTPRINT = 23.8 + 1.0      # MEASURED single body outer size + 0.5 mm marg
 def full_base_size(shape_id: str) -> int:
     """Smallest size (mm) at which the shape holds the switch body and, inside the cup wall, the
     regular keycap. Smaller sizes are raised to this."""
-    return _FULL_BASE.setdefault(shape_id, _compute_full_base(shape_id))
+    if shape_id not in _FULL_BASE:            # (setdefault would compute it on every call)
+        _FULL_BASE[shape_id] = _compute_full_base(shape_id)
+    return _FULL_BASE[shape_id]
 
 
 _FULL_BASE: dict[str, int] = {}
@@ -178,15 +180,27 @@ def _visual_order(text: str) -> str:
     return "".join(out)
 
 
+LINE_GAP = 1.4          # gap between stacked lines, in font units (font size 10): a tight block of text
+
+
 def _text_sketch(spec: ShapeSpec) -> Sketch | None:
+    """The text lines stacked top to bottom, each centred, LINE_GAP apart measured on the real glyphs
+    (so every font gets the same tight, even spacing - no tall gap between the lines)."""
     lines = [ln.strip() for ln in spec.text.strip().splitlines() if ln.strip()][:3]
-    sk = Sketch()
-    for i, ln in enumerate(lines):                  # lines stacked top to bottom, each centred
+    parts = []
+    for ln in lines:
         one = merged_outline(Text(_visual_order(ln), font_size=10.0, font_path=spec.font_path or None,
                                   align=(Align.CENTER, Align.CENTER)))
-        if one is not None:
-            sk += Pos(0, (len(lines) - 1) / 2 * 12.5 - i * 12.5) * one
-    return Sketch(sk.faces()) if sk.faces() else None
+        if one is not None and one.faces():
+            parts.append(Sketch(one.faces()))
+    if not parts:
+        return None
+    sk, y = Sketch(), 0.0
+    for one in parts:
+        bb = one.bounding_box()
+        sk += Pos(-bb.center().X, y - bb.max.Y) * one
+        y -= bb.size.Y + LINE_GAP
+    return Sketch(sk.faces())
 
 
 def _norm(sk: Sketch, ref: Sketch) -> Sketch:
@@ -237,7 +251,11 @@ def _picture_sketch(spec: ShapeSpec) -> tuple[Sketch | None, list[str]]:
 
 
 def content_sketch(spec: ShapeSpec) -> tuple[Sketch | None, list[str]]:
-    """The content (picture, text, or picture above text), or None."""
+    """The content (picture, text, or picture above text), or None. Cached: building text is slow."""
+    return _cached(("content",) + _content_key(spec), lambda: _content_sketch(spec))
+
+
+def _content_sketch(spec: ShapeSpec) -> tuple[Sketch | None, list[str]]:
     if spec.content == "text":
         return (_text_sketch(spec) if spec.text.strip() else None), []
     pic, warnings = _picture_sketch(spec)
@@ -276,7 +294,7 @@ def place_content(spec: ShapeSpec, outline: Sketch, layers: list | None = None):
         pct = 1.0
     s = min(box_w / bb.size.X, box_h / bb.size.Y) * pct
     if spec.shape == "outline":                               # exactly the scale outline_shape used
-        s = (effective_size(spec) - 2 * OUTLINE_GROW) / max(bb.size.X, bb.size.Y)
+        s = outline_params(spec, base, effective_size(spec))[0]
     cbb = Sketch(base.scale(s).faces()).bounding_box()
     rot = max(-180.0, min(180.0, spec.rotation))
     lim = max(obb.size.X, obb.size.Y) / 2
@@ -317,19 +335,35 @@ OUTLINE_MIN_CONTENT = 16.0   # the content's shorter side at least this (mm), so
 OUTLINE_GROW = OUTLINE_BORDER + SHAPE_CLICKER.wall + SHAPE_CLICKER.gap   # content edge -> base edge
 
 
+def outline_params(spec: ShapeSpec, base: Sketch, size: float) -> tuple[float, float, float]:
+    """(content scale, border, closing) of a custom shape. The border grows with the letters (about a
+    sixth of a line's height, 1.6-3.2 mm) so the clicker looks the same at every size, and the closing
+    fills the gaps between letters and lines into one smooth piece."""
+    bb = base.bounding_box()
+    longest = max(bb.size.X, bb.size.Y)
+    n = max(1, len([ln for ln in spec.text.splitlines() if ln.strip()])) if spec.content == "text" else 1
+    unit_h = bb.size.Y / n if spec.content == "text" else min(bb.size.X, bb.size.Y) * 0.6
+    wg = SHAPE_CLICKER.wall + SHAPE_CLICKER.gap
+    border = OUTLINE_BORDER
+    for _ in range(3):                         # border depends on the scale, the scale on the border
+        k = (size - 2 * (border + wg)) / longest
+        border = min(3.2, max(1.6, 0.17 * unit_h * k))
+    k = (size - 2 * (border + wg)) / longest
+    return k, border, 1.3 * border
+
+
 def outline_shape(spec: ShapeSpec, size: float) -> tuple[Sketch, list[str]]:
     """Base outline that follows the content's contour (and always covers the switch body), `size` mm."""
     base, warnings = content_sketch(spec)
     if base is None:
         return Sketch() + Circle(size / 2), warnings + ["אין תוכן לצורת המתאר — הוצג עיגול. / no content: circle used."]
-    bb = base.bounding_box()
-    inner = size - 2 * OUTLINE_GROW
-    sk = Sketch(base.scale(inner / max(bb.size.X, bb.size.Y)).faces())
+    k, border, closing = outline_params(spec, base, size)
+    sk = Sketch(base.scale(k).faces())
     bb = sk.bounding_box()
     sk = Pos(-bb.center().X, -bb.center().Y) * (Rot(0, 0, max(-180.0, min(180.0, spec.rotation))) * sk)
     # 2-D growth with Clipper (manifold3d): always terminates, unlike OCC offsets on complex glyphs
     wg = SHAPE_CLICKER.wall + SHAPE_CLICKER.gap
-    button = _grow_outline(sk, OUTLINE_BORDER, BODY_FOOTPRINT - 2 * wg, closing=OUTLINE_CLOSING)
+    button = _grow_outline(sk, border, BODY_FOOTPRINT - 2 * wg, closing=closing)
     plate = inset(button, -wg) if button is not None else None       # the base: the button + wall + gap
     if plate is None:
         return Sketch() + Circle(size / 2), warnings + ["לא ניתן לבנות מתאר — הוצג עיגול. / outline failed: circle used."]
@@ -523,6 +557,11 @@ def add_content(spec: ShapeSpec, style, outline: Sketch, button):
     return button, combined, warnings
 
 
+def _strip_colours(r):
+    button, inlays, warnings = r
+    return button, [x for _, x in inlays], warnings
+
+
 def content_inlays(spec: ShapeSpec, style, outline: Sketch, button):
     """(button with the pocket, [(colour, inlay solid)], warnings). A multi-colour SVG gives one inlay
     per colour layer (the same placement for all); everything else one inlay in content_color."""
@@ -609,10 +648,21 @@ _CACHE: dict = {}
 def _cached(key, make):
     hit = _CACHE.get(key)
     if hit is None:
-        if len(_CACHE) > 64:
-            _CACHE.clear()
+        while len(_CACHE) >= 300:              # forget the oldest entries, one at a time
+            _CACHE.pop(next(iter(_CACHE)))
         hit = _CACHE[key] = make()
     return hit
+
+
+def _placed(obj, dx: float, dy: float, dz: float):
+    """obj moved into the assembly, cached per object (identity checked, ids can be reused)."""
+    hit = _CACHE.get(("placed", id(obj), dx, dy, dz))
+    if hit is not None and hit[0] is obj:
+        return hit[1]
+    moved = Pos(dx, dy, dz) * obj
+    _cached(("placed", id(obj), dx, dy, dz), lambda: None)
+    _CACHE[("placed", id(obj), dx, dy, dz)] = (obj, moved)
+    return moved
 
 
 def _shape_key(spec: ShapeSpec) -> tuple:
@@ -658,7 +708,12 @@ def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
         plain = dataclasses.replace(spec, content="none", with_text=False)
         button, _, _ = _cached(("button",) + key, lambda: shape_cap(
             plain, res.style, outline, cap_part.local, skirt_z=skirt_world - dz, keepout_z=keepout_world - dz))
-        plate, inlays, warns = content_inlays(spec, res.style, outline, button)
+        # the inlay depends on the geometry only (not on colours): a colour change reuses it
+        ikey = ("inlay",) + key + _content_key(spec) + (round(spec.scale_pct, 2), round(spec.offset_x, 2),
+                                                        round(spec.offset_y, 2), round(spec.rotation, 2))
+        plate, solids, warns = _cached(ikey, lambda: _strip_colours(content_inlays(spec, res.style, outline, button)))
+        cols = (list(spec.layer_colors) + [spec.content_color] * len(solids)) if len(solids) > 1 else [spec.content_color]
+        inlays = [(cols[i], x) for i, x in enumerate(solids)]
         base = _cached(("base", spec.keychain, spec.keychain_side) + key, lambda: shaped_base(
             spec, outline, body_part.solid, mech.body, dx, dy, rim))
     except ValueError as e:
@@ -668,10 +723,10 @@ def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
     body_part.solid, body_part.mesh = base, None
     tag = cap_part.group
     res.parts = [pt for pt in res.parts if pt.role not in ("cap", "legend")]
-    res.parts.append(Part(f"{tag}_cap", "cap", _cached(("placed", id(plate)), lambda: Pos(dx, dy, dz) * plate)
-                          if plate is button else Pos(dx, dy, dz) * plate, spec.plate_color, cap_part.key_id,
-                          group=tag, local=plate))
+    res.parts.append(Part(f"{tag}_cap", "cap", _placed(plate, dx, dy, dz),
+                          spec.plate_color, cap_part.key_id, group=tag, local=plate))
     for i, (colour, inlay) in enumerate(inlays):
-        res.parts.append(Part(f"{tag}_legend" + (f"_{i + 1}" if i else ""), "legend", Pos(dx, dy, dz) * inlay,
+        res.parts.append(Part(f"{tag}_legend" + (f"_{i + 1}" if i else ""), "legend",
+                              _placed(inlay, dx, dy, dz),
                               colour, cap_part.key_id, group=tag, local=inlay))
     return res

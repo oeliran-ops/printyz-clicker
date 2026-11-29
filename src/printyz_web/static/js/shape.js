@@ -4,6 +4,14 @@ import { $, $$, el, optionGroup, swatchRow, dotImage } from "pz-ui";
 import { createViewer } from "pz-viewer";
 
 const KINDS = { icon: "אייקון", icon_text: "אייקון + טקסט", text: "טקסט", image: "תמונה", svg: "SVG / לוגו", none: "ללא" };
+const KIND_ICONS = {        // small line icons next to each option
+  icon: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5s1.3 1.8 3.5 1.8 3.5-1.8 3.5-1.8M9 9.5h.01M15 9.5h.01"/>',
+  icon_text: '<path d="m7 3 1.6 3.3 3.6.5-2.6 2.5.6 3.6L7 11.2 3.8 12.9l.6-3.6L1.8 6.8l3.6-.5Z"/><path d="M14 9h8M18 9v12M15.5 21h5"/>',
+  text: '<path d="M4 7V5h16v2M12 5v14M9 19h6"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
+  svg: '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9Z"/><path d="M12 12 20 7.5M12 12v9M12 12 4 7.5"/>',
+  none: '<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6 18.4 18.4"/>',
+};
 const SIDES = { top: "למעלה", bottom: "למטה", right: "ימין", left: "שמאל" };
 const OUTLINE_NAME = "צורה מותאמת אישית";
 const STORE = "printyz.shape.design.v2";
@@ -239,7 +247,11 @@ function renderKinds() {
     state.content = k;
     if ((k === "image" || k === "svg") && state.svgSource !== k) { state.svg = ""; state.svgName = ""; state.layerColors = []; }
     renderContent(); outlineMode(); renderLayerColors(); update();
-  }, (k) => KINDS[k]);
+  }, (k) => {
+    const box = el("span", { class: "kind", html: `<svg viewBox="0 0 24 24" aria-hidden="true">${KIND_ICONS[k]}</svg>` });
+    box.append(el("span", {}, KINDS[k]));
+    return box;
+  });
 }
 function renderContent() {
   const c = state.content;
@@ -251,6 +263,8 @@ function renderContent() {
   $("#img-name").textContent = c === "image" && state.svgName ? `תמונה: ${state.svgName}` : "";
   $("#svg-name").textContent = c === "svg" && state.svgName ? `קובץ: ${state.svgName}` : "";
   if (c !== "image") { $("#img-preview").hidden = true; $("#img-invert").hidden = true; }
+  $("#tab-font").hidden = !(c === "text" || c === "icon_text");
+  $("#pos-box").hidden = c === "none";
 }
 
 function renderIcons() {
@@ -278,9 +292,10 @@ function renderFonts() {
   optionGroup($("#fonts"), usable.map((f) => f.id), state.font, (id) => { state.font = id; renderFonts(); update(); },
     (id) => [el("span", { class: "sample", style: `font-family:"${fontClass(id)}"` }, state.lines[0] || "שלום"),
       el("span", { class: "fname" }, cfg.fonts.find((x) => x.id === id).family)]);
-  const sel = $("#font-shape");
-  sel.replaceChildren(...usable.map((f) => el("option", { value: f.id }, f.family)));
-  sel.value = state.font;
+  const name = (cfg.fonts.find((f) => f.id === state.font) || {}).family || "";
+  $("#font-name").textContent = name;
+  $("#font-shape-name").textContent = name;
+  $("#font-name").style.fontFamily = $("#font-shape-name").style.fontFamily = `"${fontClass(state.font || "")}"`;
 }
 
 // the text lines editor appears in "עיצוב" and, for a custom shape, also on the shape screen
@@ -461,7 +476,8 @@ async function init() {
   slider("scale", "scale_pct");
   slider("rot", "rotation");
   slider("ox", "offset_x"); slider("oy", "offset_y");
-  $("#font-shape").addEventListener("change", (e) => { state.font = e.target.value; renderFonts(); update(); });
+  $("#font-shape").addEventListener("click", () => go("font"));
+  $("#font-open").addEventListener("click", () => go("font"));
   $("#reset-pos").addEventListener("click", () => {
     Object.assign(state, { rotation: 0, offset_x: 0, offset_y: 0, scale_pct: 70 });
     for (const f of Object.values(sliders)) f();

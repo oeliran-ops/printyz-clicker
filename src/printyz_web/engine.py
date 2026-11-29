@@ -31,6 +31,18 @@ def warm_up() -> bool:
     import printyz_clicker.geometry.builder  # noqa: F401  (heavy OCC import)
 
     fonts()
+    try:                                   # the shape clicker's first screen is ready before anyone asks
+        from printyz_clicker.config.customer_policy import CustomerPolicy
+        from printyz_clicker.geometry.shape_clicker import SHAPES, full_base_size
+
+        from .shape import preview as shape_preview
+
+        for sid in SHAPES:
+            full_base_size(sid)
+        shape_preview({"shape": "heart", "size": 43, "content": "icon", "icon": "heart",
+                       "keychain": {"enabled": True, "side": "bottom"}}, CustomerPolicy().to_dict(), {}, [])
+    except Exception:  # noqa: BLE001 - warming up must never stop the site
+        pass
     return True
 
 
