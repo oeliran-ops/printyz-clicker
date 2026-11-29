@@ -39,12 +39,22 @@ def sanitize(data: dict, policy: CustomerPolicy) -> tuple[Project, list[str]]:
     errors: list[str] = []
     p = Project(name=str(data.get("name") or "Printyz")[:60])
     text = str(data.get("text", ""))[:40]
+    style = (data.get("layout") or {}).get("style", "row")
+    if style == "wasd" and "wasd" in policy.layouts:
+        text = "WASD"                                   # gamer layout: the four letters, nothing else
+    if style == "arrows" and "arrows" in policy.layouts:
+        text = ""
     sync_keys_from_text(p, text)
+    if style == "arrows" and "arrows" in policy.layouts:
+        from printyz_clicker.model.project import KeySlot
+
+        p.keys = [KeySlot(id=f"arrow-{v}", kind="symbol", value=f"arrow_{v}", source="extra")
+                  for v in ("up", "left", "down", "right")]
     # extra keys (blank / symbol) placed left / right in product order
     from printyz_clicker.geometry.symbols import SYMBOLS
     from printyz_clicker.text.engine import insert_key_visual
 
-    for ex in data.get("extras", [])[:10]:
+    for ex in ([] if style in ("wasd", "arrows") else data.get("extras", [])[:10]):
         kind = ex.get("kind")
         side = "left" if ex.get("side") == "left" else "right"
         if kind == "symbol" and policy.symbols_allowed and ex.get("value") in SYMBOLS:
@@ -63,6 +73,13 @@ def sanitize(data: dict, policy: CustomerPolicy) -> tuple[Project, list[str]]:
     p.layout.style = pick(lay.get("style", "row"), policy.layouts, "row")
     p.layout.rows = max(1, min(4, int(lay.get("rows", 2) or 2)))
     p.layout.cols = max(1, min(5, int(lay.get("cols", 3) or 3)))
+    if p.layout.style == "grid":
+        # the customer picks the rows; columns follow the number of keys and free cells get blank keys,
+        # so the body is always a full rectangle
+        n = max(1, len(p.keys))
+        p.layout.rows = max(1, min(p.layout.rows, n, 3))
+        p.layout.cols = -(-n // p.layout.rows)
+        p.layout.fill_empty_with_blank = True
     p.keycap_style = pick(data.get("keycap", "standard"), policy.keycap_styles, "standard")
     p.lettering.mode = pick(data.get("mode", "flush"), policy.legend_modes, "flush")
     p.lettering.size_pct = max(50.0, min(100.0, float(data.get("size_pct", 100) or 100)))

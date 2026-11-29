@@ -115,7 +115,8 @@ def compute_layout(project: Project) -> LayoutResult:
         if style == "wasd":
             slots, cols = WASD_SLOTS, 3
         else:
-            slots, cols = (ARROWS_SLOTS_5 if len(keys) == 5 else ARROWS_SLOTS), 3
+            # 4 arrows sit as an inverted T (like a keyboard) - one connected body; 5 keys add the centre
+            slots, cols = (ARROWS_SLOTS_5 if len(keys) == 5 else WASD_SLOTS), 3
         if len(keys) != len(slots) and not (style == "arrows" and len(keys) in (4, 5)):
             errors.append(
                 f"פריסת {style.upper()} דורשת {len(slots)} מקשים (יש {len(keys)}). / "

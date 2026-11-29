@@ -59,8 +59,8 @@ def test_wasd_shape():
 
 def test_arrows_shape():
     _, r = lay("abcd", "arrows")
-    assert r.cells == {(0, 1), (1, 0), (1, 2), (2, 1)}
-    assert not r.ok  # plus shape without centre is disconnected -> flagged
+    assert r.cells == {(0, 1), (1, 0), (1, 1), (1, 2)}   # inverted T, like keyboard arrow keys
+    assert r.ok
 
 
 def test_custom_disconnected_is_error():

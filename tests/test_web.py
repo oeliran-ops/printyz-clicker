@@ -274,3 +274,14 @@ def test_admin_deletes_orders_and_renumbers(client):
     assert db.order(made[2]["id"])["num"] == before[made[2]["id"]] - 2
     assert client.get(made[2]["token"] and f"/order/{made[2]['token']}").status_code == 200
     assert client.get(f"/order/{made[0]['token']}").status_code == 404
+
+
+def test_arrows_wasd_and_grid_layouts(client):
+    r = client.post("/api/preview", json=DESIGN | {"text": "שלום", "layout": {"style": "arrows"}}).json()
+    assert r["errors"] == [] and [k["value"] for k in r["keys"]] == ["arrow_up", "arrow_left", "arrow_down", "arrow_right"]
+    r = client.post("/api/preview", json=DESIGN | {"text": "שלום", "layout": {"style": "wasd"}}).json()
+    assert r["errors"] == [] and [k["value"] for k in r["keys"]] == ["W", "A", "S", "D"]
+    r = client.post("/api/preview", json=DESIGN | {"text": "אלירן", "layout": {"style": "grid", "rows": 2}}).json()
+    assert r["errors"] == [] and len(r["keys"]) == 5
+    caps = [p for p in r["parts"] if p["role"] == "cap"]
+    assert len(caps) == 6                                   # 2x3 grid: the free cell gets a blank key

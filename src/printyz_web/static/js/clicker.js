@@ -23,6 +23,7 @@ const state = {
   colors: {}, extras: [],
 };
 let pickedSymbol = null;
+const ARROW_GLYPH = { arrow_up: "↑", arrow_down: "↓", arrow_left: "←", arrow_right: "→" };
 let lastPreview = null;
 
 // The customer's design is kept for this visit only (sessionStorage, per browser tab): it survives moving
@@ -248,7 +249,7 @@ function showMessages(errors, warnings) {
 function renderKeys(keys) {
   const chips = $("#keychips");
   chips.replaceChildren(...keys.map((k) => el("span", { class: "chip" },
-    k.kind === "char" ? k.value : k.kind === "blank" ? "□" : "★")));
+    k.kind === "char" ? k.value : k.kind === "blank" ? "□" : (ARROW_GLYPH[k.value] || "★"))));
   $("#keycount").textContent = `${keys.length} מקשים (מקסימום ${cfg.max_keys}) · ₪${cfg.pricing.per_key} למקש`;
   const ex = $("#extras");
   ex.replaceChildren(...state.extras.map((x, i) => el("button", { class: "chip", type: "button",
@@ -315,8 +316,6 @@ async function init() {
   if (saved) restoreDesign(saved);
   $("#text").value = state.text;
   $("#size").value = state.size_pct; $("#size-out").textContent = `${state.size_pct}%`;
-  $("#rows").value = state.layout.rows; $("#cols").value = state.layout.cols;
-  $("#grid-size").hidden = state.layout.style !== "grid";
   const renderFonts = () => optionGroup($("#fonts"), cfg.fonts.map((f) => f.id), state.font,
     (id) => { state.font = id; update(); },
     (id) => { const f = cfg.fonts.find((x) => x.id === id);
@@ -327,8 +326,18 @@ async function init() {
   optionGroup($("#modes"), cfg.modes, state.mode, (m) => { state.mode = m; update(); }, (m) => NAMES.modes[m] || m);
   optionGroup($("#keycaps"), cfg.keycaps, state.keycap, (k) => { state.keycap = k; update(); },
     (k) => [el("img", { src: `/thumbs/keycap_${k}.png`, alt: "" }), NAMES.keycaps[k] || k]);
+  const layoutNote = () => {
+    const l = state.layout.style;
+    $("#grid-size").hidden = l !== "grid";
+    const note = l === "arrows" ? "בפריסת חצים המקשים הם ↑ ← ↓ → (הטקסט לא בשימוש)."
+      : l === "wasd" ? "בפריסת WASD המקשים הם W A S D (הטקסט לא בשימוש)." : "";
+    $("#layout-note").textContent = note; $("#layout-note").hidden = !note;
+  };
   optionGroup($("#layouts"), cfg.layouts.filter((l) => l !== "custom"), state.layout.style,
-    (l) => { state.layout.style = l; $("#grid-size").hidden = l !== "grid"; update(); }, (l) => NAMES.layouts[l] || l);
+    (l) => { state.layout.style = l; layoutNote(); update(); }, (l) => NAMES.layouts[l] || l);
+  optionGroup($("#rows-opts"), [2, 3], Math.min(3, Math.max(2, state.layout.rows)),
+    (r) => { state.layout.rows = r; update(); }, (r) => `${r} שורות`);
+  layoutNote();
   optionGroup($("#textures"), cfg.textures, state.texture, (t) => { state.texture = t; update(); },
     (t) => [el("img", { src: `/thumbs/texture_${t}.png`, alt: "" }), NAMES.textures[t] || t]);
   ["body", "cap", "legend"].forEach((w) => swatches($(`#c-${w}`), w));
@@ -363,8 +372,6 @@ async function init() {
 
   $("#text").addEventListener("input", (e) => { state.text = e.target.value; renderFonts(); update(); });
   $("#size").addEventListener("input", (e) => { state.size_pct = +e.target.value; $("#size-out").textContent = `${e.target.value}%`; update(); });
-  $("#rows").addEventListener("change", (e) => { state.layout.rows = +e.target.value; update(); });
-  $("#cols").addEventListener("change", (e) => { state.layout.cols = +e.target.value; update(); });
   $("#reset-design").addEventListener("click", () => {
     if (!confirm("להתחיל עיצוב חדש? העיצוב הנוכחי יימחק.")) return;
     try { sessionStorage.removeItem(STORE); } catch (e) { /* ignore */ }

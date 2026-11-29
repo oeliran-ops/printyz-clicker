@@ -65,9 +65,11 @@
       <h2>סידור המקשים</h2>
       <div class="opts" id="layouts"></div>
       <div id="grid-size" hidden>
-        <label class="field"><span>שורות</span><input id="rows" type="number" min="1" max="4" value="2"></label>
-        <label class="field"><span>עמודות</span><input id="cols" type="number" min="1" max="5" value="3"></label>
+        <h3 class="sub">מספר שורות ברשת</h3>
+        <div class="opts" id="rows-opts" style="grid-template-columns:repeat(2,1fr)"></div>
+        <p class="muted small">המקשים מסתדרים אוטומטית; מקומות פנויים מקבלים מקש ריק.</p>
       </div>
+      <p class="muted small" id="layout-note" hidden></p>
     </div>
 
     <div class="step" data-step="body" role="tabpanel">
