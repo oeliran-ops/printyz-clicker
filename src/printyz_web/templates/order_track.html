@@ -6,8 +6,8 @@
   <h1>הזמנה {{ o.ref }}</h1>
   <p>שלום {{ o.name }}, סטטוס ההזמנה: <span class="badge {{ o.status }}">{{ o.status_label }}</span></p>
   <div class="prose">
-    <p><strong>קליקר:</strong> "{{ o.summary.text }}" · {{ o.summary.key_count }} מקשים</p>
-    <p><strong>צבעים:</strong> גוף {{ o.summary.colors.body }} · כובעים {{ o.summary.colors.cap }} · אותיות {{ o.summary.colors.legend }}</p>
+    <p><strong>מוצר:</strong> {{ order_label(o) }}</p>
+    <p><strong>צבעים:</strong> גוף {{ o.summary.colors.body }} · {{ 'משטח' if o.summary.product == 'shape' else 'כובעים' }} {{ o.summary.colors.cap }} · {{ 'עיצוב' if o.summary.product == 'shape' else 'אותיות' }} {{ o.summary.colors.legend }}</p>
     <p><strong>מחיר:</strong> ₪{{ '%g' % (o.final_price or o.price) }}</p>
     {% if o.status == 'approved' %}
       <div class="paybox">

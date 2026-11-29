@@ -21,6 +21,7 @@ fieldset{border:1px solid #e2e5ea;border-radius:10px;padding:.8rem}
   {% set p = request.url.path %}
   <a href="/admin" {% if p == '/admin' or p.startswith('/admin/orders') %}aria-current="page"{% endif %}>הזמנות</a>
   <a href="/admin/settings" {% if p == '/admin/settings' %}aria-current="page"{% endif %}>הגדרות ומחירים</a>
+  <a href="/admin/icons" {% if p == '/admin/icons' %}aria-current="page"{% endif %}>אייקונים</a>
   <a href="/admin/products" {% if p == '/admin/products' %}aria-current="page"{% endif %}>גלריה</a>
   <a href="/admin/posts" {% if p == '/admin/posts' %}aria-current="page"{% endif %}>עדכונים</a>
   <a href="/admin/subscribers" {% if p == '/admin/subscribers' %}aria-current="page"{% endif %}>רשימת דיוור</a>

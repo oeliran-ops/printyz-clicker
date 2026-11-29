@@ -1,11 +1,7 @@
 // Printyz web configurator. The server builds the REAL clicker (same engine as the print files);
 // this page only collects choices and draws the returned meshes.
-import * as THREE from "three";
-import { OrbitControls } from "/static/vendor/three/OrbitControls.js";
-import { toCreasedNormals } from "/static/vendor/three/BufferGeometryUtils.js";
-
-const $ = (s) => document.querySelector(s);
-const $$ = (s) => [...document.querySelectorAll(s)];
+import { $, $$, el, optionGroup, dotImage } from "pz-ui";
+import { createViewer } from "pz-viewer";
 const NAMES = {
   modes: { flush: "שטוח צבעוני", raised: "בולט", engraved: "חרוט" },
   keycaps: { standard: "רגיל", low_profile: "נמוך", thocky: "עבה" },
@@ -59,41 +55,6 @@ function restoreDesign(d) {
   if (typeof d.step === "string") currentStep = d.step;
 }
 
-// ------------------------------------------------------------------ helpers
-function el(tag, attrs = {}, children = []) {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k === "class") e.className = v;
-    else if (k === "html") e.innerHTML = v;
-    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
-    else e.setAttribute(k, v);
-  }
-  for (const c of [].concat(children)) e.append(c);
-  return e;
-}
-
-function optionGroup(container, items, current, onPick, render) {
-  container.replaceChildren();
-  for (const it of items) {
-    const b = el("button", { class: "opt", type: "button", "aria-pressed": String(it === current) },
-      render ? render(it) : String(it));
-    b.addEventListener("click", () => { onPick(it); optionGroup(container, items, it, onPick, render); });
-    container.append(b);
-  }
-}
-
-const DOTS = {};
-function dotImage(hex) {
-  if (!DOTS[hex]) {
-    const cv = document.createElement("canvas"); cv.width = cv.height = 48;
-    const g = cv.getContext("2d");
-    g.beginPath(); g.arc(24, 24, 22, 0, Math.PI * 2); g.fillStyle = hex; g.fill();
-    g.lineWidth = 2; g.strokeStyle = "rgba(0,0,0,.25)"; g.stroke();
-    DOTS[hex] = cv.toDataURL("image/png");
-  }
-  return DOTS[hex];
-}
-
 function swatches(container, which) {
   container.replaceChildren();
   for (const c of cfg.colors) {
@@ -106,104 +67,8 @@ function swatches(container, which) {
 }
 
 // ------------------------------------------------------------------ 3D view
-// Matches the desktop studio viewer: same camera angles, a VTK-style "light kit" that moves with the
-// camera, Phong shading and crisp edges (normals split at 35 degrees, like split_sharp_edges there).
-const canvas = $("#view");
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
-renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-const scene = new THREE.Scene();
-const persp = new THREE.PerspectiveCamera(30, 1, 1, 5000);
-const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10000);
-let camera = persp;
-let controls = new OrbitControls(camera, canvas);
-controls.enableDamping = true;
-
-function lightKit(cam) {          // key / fill / two back lights / headlight, in camera space
-  const add = (i, x, y, z) => { const l = new THREE.DirectionalLight(0xffffff, i); l.position.set(x, y, z); cam.add(l); };
-  add(1.05, 0.45, 0.85, 0.35);    // key: upper right
-  add(0.28, -0.6, -0.5, 0.6);     // fill: lower left
-  add(0.18, 0.9, 0.1, -0.4);      // back right
-  add(0.18, -0.9, 0.1, -0.4);     // back left
-  add(0.12, 0, 0, 1);             // headlight
-  cam.add(new THREE.AmbientLight(0xffffff, 0.16));
-  scene.add(cam);
-}
-lightKit(persp);
-lightKit(ortho);
-
-const model = new THREE.Group();
-model.rotation.x = -Math.PI / 2;            // engine is Z-up, three.js is Y-up
-scene.add(model);
-let framed = false;
-
-function b64(s, Type) {
-  const bin = atob(s);
-  const buf = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-  return new Type(buf.buffer);
-}
-
-function showParts(parts) {
-  for (const m of model.children) { m.geometry.dispose(); m.material.dispose(); }
-  model.clear();
-  for (const p of parts) {
-    let g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(b64(p.positions, Float32Array), 3));
-    g.setIndex(new THREE.BufferAttribute(b64(p.indices, Uint32Array), 1));
-    g = toCreasedNormals(g, (35 * Math.PI) / 180);
-    const mat = new THREE.MeshPhongMaterial({ color: p.color, shininess: 20, specular: 0x222222 });
-    model.add(new THREE.Mesh(g, mat));
-  }
-  if (!framed && parts.length) { setView("iso"); framed = true; }
-}
-
-// engine (x, y, z) -> three (x, z, -y)
-const VIEWS = {
-  iso: { dir: [0.45, 0.95, 1.0], up: [0, 1, 0], ortho: false, zoom: 1.05 },   // front-right, from above
-  top: { dir: [0, 1, 0], up: [0, 0, -1], ortho: true, zoom: 1.0 },
-  side: { dir: [0, 0, 1], up: [0, 1, 0], ortho: true, zoom: 1.0 },
-};
-
-function setView(v) {
-  const view = VIEWS[v] || VIEWS.iso;
-  const box = new THREE.Box3().setFromObject(model);
-  if (box.isEmpty()) return;
-  const c = box.getCenter(new THREE.Vector3());
-  const r = box.getSize(new THREE.Vector3()).length() / 2;
-  const next = view.ortho ? ortho : persp;
-  if (next !== camera) {
-    controls.dispose();
-    camera = next;
-    controls = new OrbitControls(camera, canvas);
-    controls.enableDamping = true;
-  }
-  const dir = new THREE.Vector3(...view.dir).normalize();
-  const d = view.ortho ? r * 4 : (1.2 * r) / Math.sin((persp.fov * Math.PI) / 360) / view.zoom;
-  camera.up.set(...view.up);
-  camera.position.copy(c.clone().add(dir.multiplyScalar(d)));
-  controls.target.copy(c);
-  camera.near = d / 100; camera.far = d * 20;
-  if (view.ortho) { ortho.userData.half = r / view.zoom; ortho.zoom = 1; }
-  resize(true);
-  controls.update();
-  $$(".views button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === v)));
-}
-
-function resize(force) {
-  const w = canvas.clientWidth, h = Math.max(1, canvas.clientHeight);
-  const pr = renderer.getPixelRatio();
-  if (force === true || canvas.width !== Math.floor(w * pr) || canvas.height !== Math.floor(h * pr)) {
-    renderer.setSize(w, h, false);
-    persp.aspect = w / h;
-    persp.updateProjectionMatrix();
-    const half = ortho.userData.half || 50, a = w / h;
-    const hw = a >= 1 ? half * a : half, hh = a >= 1 ? half : half / a;
-    Object.assign(ortho, { left: -hw, right: hw, top: hh, bottom: -hh });
-    ortho.updateProjectionMatrix();
-  }
-}
-(function loop() { resize(); controls.update(); renderer.render(scene, camera); requestAnimationFrame(loop); })();
-$$(".views button").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+const viewer = createViewer($("#view"), $$(".views button"));
+const showParts = viewer.showParts;
 
 // ------------------------------------------------------------------ preview requests
 let timer = null, seq = 0;

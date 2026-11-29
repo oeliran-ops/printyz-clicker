@@ -86,6 +86,18 @@
   {% endfor %}
 </fieldset>
 
+<fieldset><legend>קליקר צורה — מחיר לפי גודל (₪, כולל מחזיק)</legend>
+  {% for b in bands %}
+  <div class="row">עד <input type="number" step="1" min="20" max="70" name="band_size_{{ loop.index0 }}" value="{{ '%g' % b[0] }}" style="width:5em"> מ״מ:
+    <input type="number" step="0.5" min="0" name="band_price_{{ loop.index0 }}" value="{{ '%g' % b[1] }}" style="width:6em"> ₪</div>
+  {% endfor %}
+  {% for i in range(bands|length, 4) %}
+  <div class="row">עד <input type="number" step="1" min="20" max="70" name="band_size_{{ i }}" style="width:5em"> מ״מ:
+    <input type="number" step="0.5" min="0" name="band_price_{{ i }}" style="width:6em"> ₪</div>
+  {% endfor %}
+  <p class="muted small">הגודל הוא הצלע הארוכה של הצורה (20–70 מ״מ). כל טווח מתחיל אחרי הקודם.</p>
+</fieldset>
+
 <fieldset><legend>תשלום בביט</legend>
   <label>מספר הטלפון לתשלום בביט <input type="text" name="pay_bit_phone" value="{{ payment.get('bit_phone', '') }}" placeholder="05X-XXXXXXX" dir="ltr"></label>
   <label>קישור תשלום בביט (אם יש לך קישור קבוע לביט עסקי – לא חובה) <input type="url" name="pay_bit_link" value="{{ payment.get('bit_link', '') }}" placeholder="https://..." dir="ltr"></label>

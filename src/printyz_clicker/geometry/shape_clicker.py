@@ -149,7 +149,9 @@ def content_sketch(spec: ShapeSpec) -> tuple[Sketch | None, list[str]]:
         from .symbols import svg_sketch
 
         sk, w = svg_sketch(spec.svg_path)
-        return sk, w
+        # SVG contours come in either winding: face every region up (+Z) so unions don't cancel out
+        ups = [f if f.normal_at().Z > 0 else -f for f in sk.faces()]
+        return Sketch(ups), w
     if spec.content == "text" and spec.text.strip():
         lines = [ln.strip() for ln in spec.text.strip().splitlines() if ln.strip()][:3]
         sk = Sketch()
@@ -292,13 +294,13 @@ def shape_project(spec: ShapeSpec) -> Project:
     return p
 
 
-def build_shape_clicker(spec: ShapeSpec, fonts=None):
+def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
     """BuildResult with body + shape plate + inlay. Same consumers as every clicker (preview,
     validation, Bambu export)."""
     from .builder import Part, build_project
 
     p = shape_project(spec)
-    res = build_project(p, fonts, include_switches=False)
+    res = build_project(p, fonts, include_switches=switches)
     if not res.ok:
         return res
     cap_part = next(pt for pt in res.parts if pt.role == "cap")

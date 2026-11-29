@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}איזה קליקר לעצב? — {{ site }}{% endblock %}
+{% block main %}
+<section class="section"><div class="wrap">
+  <h1 style="text-align:center">איזה קליקר נעצב היום?</h1>
+  <div class="choose">
+    <a class="card choose-card" href="/clicker/shape">
+      <img class="img" src="{{ asset('img/choose_shape.png') }}" alt="קליקר בצורת לב עם אייקון" width="600" height="450">
+      <div class="body">
+        <h2>קליקר צורה</h2>
+        <p>מתג אחד מתחת לצורה שאתם בוחרים: לב, כוכב, עיגול, מגן דוד ועוד. עליה אייקון, טקסט או קובץ SVG משלכם.</p>
+        <p class="muted small">{% set lo = namespace(v=20) %}{% for b in bands %}{{ lo.v }}–{{ '%g' % b[0] }} מ״מ ₪{{ '%g' % b[1] }}{% if not loop.last %} · {% endif %}{% set lo.v = (b[0] + 1)|int %}{% endfor %} · מחזיק מפתחות כלול</p>
+        <span class="btn primary">לעיצוב קליקר צורה</span>
+      </div>
+    </a>
+    <a class="card choose-card" href="/clicker/name">
+      <img class="img" src="{{ asset('img/choose_name.png') }}" alt="קליקר עם שם, מקש לכל אות" width="600" height="450">
+      <div class="body">
+        <h2>קליקר שם</h2>
+        <p>שורת מקשים כמו במקלדת, אות על כל מקש. אפשר גם סמלים, חצים, WASD וסידור ברשת.</p>
+        <p class="muted small">₪{{ '%g' % pricing.get('per_key', 5.5) }} למקש{% if pricing.get('keychain_extra') %} · מחזיק מפתחות +₪{{ '%g' % pricing.get('keychain_extra') }}{% endif %}</p>
+        <span class="btn primary">לעיצוב קליקר שם</span>
+      </div>
+    </a>
+  </div>
+</div></section>
+<style>
+.choose{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:18px;max-width:900px;margin:18px auto 0}
+.choose-card .img{aspect-ratio:4/3;object-fit:contain;background:#F3F4F6}
+.choose-card h2{margin:0 0 6px}
+.choose-card .btn{margin-top:6px}
+</style>
+{% endblock %}

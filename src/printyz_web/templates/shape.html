@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% block title %}קליקר צורה — {{ site }}{% endblock %}
+{% block head %}
+{% include "_importmap.html" %}
+{% endblock %}
+{% block main %}
+{% set I = {
+  'shape': '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/>',
+  'size': '<path d="M4 20 20 4M4 20v-6M4 20h6M20 4h-6M20 4v6"/>',
+  'content': '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9Z"/>',
+  'position': '<path d="M12 3v18M3 12h18M12 3l-2.5 2.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5M3 12l2.5-2.5M3 12l2.5 2.5M21 12l-2.5-2.5M21 12l-2.5 2.5"/>',
+  'colors': '<path d="M12 3a9 9 0 1 0 0 18c1.1 0 2-.9 2-2 0-1.4-1-1.6-1-2.6 0-1.1.9-1.9 2-1.9h2.3A3.7 3.7 0 0 0 21 10.8C21 6.5 17 3 12 3Z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10" cy="7" r="1.2"/><circle cx="15" cy="7" r="1.2"/>',
+  'keychain': '<circle cx="8" cy="8" r="4.5"/><path d="M11.2 11.2 20 20M15.5 15.5l2-2M18 18l2-2"/>',
+  'order': '<path d="M5 12.5 10 17.5 19.5 7"/>'} %}
+{% macro tab(step, label, sel=false, id='') %}<button class="rail-btn" role="tab" type="button" data-step="{{ step }}"{% if id %} id="{{ id }}"{% endif %} aria-selected="{{ 'true' if sel else 'false' }}"><svg viewBox="0 0 24 24" aria-hidden="true">{{ I[step]|safe }}</svg><span>{{ label }}</span></button>{% endmacro %}
+{% macro slider(id, label, min, max, step, unit) %}
+<label class="field slider"><span>{{ label }}</span>
+  <span class="slider-row"><input id="{{ id }}" type="range" min="{{ min }}" max="{{ max }}" step="{{ step }}">
+  <input id="{{ id }}-n" type="number" min="{{ min }}" max="{{ max }}" step="{{ step }}" aria-label="{{ label }}" inputmode="decimal"><span class="unit">{{ unit }}</span></span></label>
+{% endmacro %}
+<div class="cfg">
+  <nav class="steps rail" role="tablist" aria-label="קטגוריות העיצוב">
+    {{ tab('shape', 'צורה', true) }}
+    {{ tab('size', 'גודל') }}
+    {{ tab('content', 'עיצוב') }}
+    {{ tab('position', 'מיקום') }}
+    {{ tab('colors', 'צבעים') }}
+    {{ tab('keychain', 'מחזיק', id='tab-keychain') }}
+    {{ tab('order', 'הזמנה') }}
+  </nav>
+  <section class="viewer" aria-label="תצוגת תלת־ממד של הקליקר">
+    <canvas id="view" aria-hidden="true"></canvas>
+    <div class="busy" id="busy" role="status" aria-live="polite">מעדכן תצוגה…</div>
+    <div class="views">
+      <button class="btn" type="button" data-view="iso">3D</button>
+      <button class="btn" type="button" data-view="top">מלמעלה</button>
+      <button class="btn" type="button" data-view="side">מהצד</button>
+    </div>
+    <div class="view-opts" role="group" aria-label="אפשרויות תצוגה">
+      <button class="btn" type="button" id="opt-explode" aria-pressed="false" title="מרים את המשטח מעל הגוף כדי לראות איך הוא מורכב">מפורק</button>
+      <button class="btn" type="button" id="opt-switch" aria-pressed="false" title="מציג את המתג המכני שבתוך הגוף">מתג</button>
+      <button class="btn" type="button" id="opt-cut" aria-pressed="false" title="חותך את התצוגה באמצע כדי לראות מבפנים">חתך</button>
+    </div>
+  </section>
+  <section class="panel">
+    <div id="messages" aria-live="polite"></div>
+
+    <div class="step on" data-step="shape" role="tabpanel">
+      <h2>בחרו צורה</h2>
+      <div id="shape-cats"></div>
+      <details class="about-product"><summary>מה זה קליקר צורה?</summary>
+        <div class="prose" style="padding:10px 14px">
+          <p>קליקר עם מתג מכני אחד. מעליו משטח בצורה שבחרתם, ועליו העיצוב בצבע אחר ובגובה המשטח (בלי בליטות). לוחצים והוא עושה "קליק".</p>
+          <p>"מתאר העיצוב" יוצר משטח שעוטף את האייקון או הטקסט עצמם.</p>
+          <p>המחיר נקבע לפי הגודל ומחזיק המפתחות כלול בו. מומלץ מגיל 8 ומעלה: יש בו חלקים קטנים (סכנת חנק), ואינו מתאים לילדים מתחת לגיל 3.</p>
+        </div></details>
+      <p class="muted small">העיצוב נשמר כל עוד אתם גולשים באתר. <button type="button" class="linkbtn" id="reset-design">להתחיל עיצוב חדש</button></p>
+    </div>
+
+    <div class="step" data-step="size" role="tabpanel">
+      <h2>גודל הצורה</h2>
+      {{ slider('size', 'הצלע הארוכה של הצורה', 20, 70, 1, 'מ״מ') }}
+      <div class="bands" id="bands" aria-label="מחיר לפי גודל"></div>
+    </div>
+
+    <div class="step" data-step="content" role="tabpanel">
+      <h2>מה יופיע על הצורה?</h2>
+      <div class="opts" id="content-kind" style="grid-template-columns:repeat(4,1fr)"></div>
+      <div id="c-icon">
+        <div class="chips cat-chips" id="icon-cats" role="group" aria-label="קטגוריות אייקונים"></div>
+        <div class="opts symbols" id="icons"></div>
+      </div>
+      <div id="c-text" hidden>
+        <div id="lines"></div>
+        <button class="opt" type="button" id="add-line">+ הוספת שורה</button>
+        <h3 class="sub">גופן</h3>
+        <div class="opts fonts" id="fonts"></div>
+      </div>
+      <div id="c-svg" hidden>
+        <p class="muted">העלו קובץ SVG עם צורות <b>מלאות</b> (לא קווים בלבד), עד 200KB. כל הצורות בקובץ יודפסו בצבע העיצוב.</p>
+        <label class="btn" style="display:inline-block">בחירת קובץ SVG<input id="svg-file" type="file" accept=".svg,image/svg+xml" hidden></label>
+        <p class="muted small" id="svg-name"></p>
+      </div>
+      <p class="muted small" id="c-none" hidden>הקליקר יהיה בצורה שבחרתם, בצבע אחד, בלי עיצוב עליו.</p>
+    </div>
+
+    <div class="step" data-step="position" role="tabpanel">
+      <h2>מיקום העיצוב</h2>
+      <div id="scale-box">{{ slider('scale', 'גודל העיצוב בתוך הצורה', 20, 100, 1, '%') }}</div>
+      {{ slider('rot', 'סיבוב', -180, 180, 1, '°') }}
+      <div id="move-box">
+        {{ slider('ox', 'הזזה ימינה / שמאלה', -20, 20, 0.5, 'מ״מ') }}
+        {{ slider('oy', 'הזזה למעלה / למטה', -20, 20, 0.5, 'מ״מ') }}
+      </div>
+      <p class="muted small" id="outline-note" hidden>בצורת "מתאר העיצוב" המשטח עוטף את העיצוב, ולכן אין גודל או הזזה בתוכו.</p>
+      <button class="opt" type="button" id="reset-pos">איפוס מיקום</button>
+    </div>
+
+    <div class="step" data-step="colors" role="tabpanel">
+      <h2>צבע הצורה</h2><div class="swatches" id="c-plate"></div>
+      <h2>צבע העיצוב</h2><div class="swatches" id="c-content"></div>
+      <h2>צבע הגוף (מתחת לצורה)</h2><div class="swatches" id="c-body"></div>
+    </div>
+
+    <div class="step" data-step="keychain" role="tabpanel">
+      <h2>מחזיק מפתחות (כלול במחיר)</h2>
+      <div class="opts" id="kc" style="grid-template-columns:repeat(2,1fr)"></div>
+      <div id="kc-opts">
+        <h3 class="sub">איפה למקם את המחזיק?</h3>
+        <div class="opts" id="kc-side"></div>
+      </div>
+    </div>
+
+    <div class="step" data-step="order" role="tabpanel">
+      <h2>פרטי ההזמנה</h2>
+      <div id="price-lines" class="prose" style="padding:12px 16px"></div>
+      <form id="order-form" novalidate>
+        <label class="field"><span>שם מלא</span><input name="name" type="text" required autocomplete="name"></label>
+        <label class="field"><span>אימייל (לעדכונים)</span><input name="email" type="email" required autocomplete="email"></label>
+        <label class="field"><span>טלפון</span><input name="phone" type="tel" required autocomplete="tel" inputmode="tel"></label>
+        <label class="field"><span>הערות (לא חובה)</span><textarea name="notes" rows="3"></textarea></label>
+        <label class="check"><input name="marketing" type="checkbox"> <span>אשמח לקבל עדכונים על מוצרים חדשים והנחות</span></label>
+        <label class="check"><input name="terms" type="checkbox" required> <span>קראתי ואני מסכים/ה ל<a href="/terms" target="_blank">תקנון</a> ול<a href="/privacy" target="_blank">מדיניות הפרטיות</a></span></label>
+        <p class="muted">ההזמנה תישלח לבדיקה. לאחר האישור תקבלו במייל קישור לתשלום.</p>
+        <button class="btn primary" type="submit" id="submit">שליחת ההזמנה</button>
+      </form>
+    </div>
+  </section>
+</div>
+<div class="pricebar"><div class="wrap">
+  <div><div class="muted" style="font-size:13px">מחיר</div><div class="price" id="price" aria-live="polite">—</div></div>
+  <button class="btn primary" type="button" id="next">המשך</button>
+</div></div>
+<script type="module" src="{{ asset('js/shape.js') }}"></script>
+{% endblock %}
+{% block footer %}{% endblock %}

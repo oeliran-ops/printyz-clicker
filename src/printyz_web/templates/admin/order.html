@@ -31,7 +31,7 @@ document.querySelectorAll("a.saveas").forEach((a) => a.addEventListener("click",
     {% set fname = 'printyz-' ~ o.num ~ '-' ~ (o.summary.text or 'clicker') %}
     <p><a class="btn primary saveas" href="/admin/orders/{{ o.id }}/bambu.3mf" data-name="{{ fname }}.3mf" data-type="3mf">הורדת קובץ להדפסה (Bambu Studio)</a></p>
     <p class="muted">קובץ 3MF מוכן: פלטה 1 גוף, פלטה 2 כובעים, עם הצבעים והגדרות ההדפסה. נפתח ישירות ב־Bambu Studio. ההכנה הראשונה לוקחת כמה שניות.</p>
-    <p><a class="btn saveas" href="/admin/orders/{{ o.id }}/file" data-name="{{ fname }}.printyz-order" data-type="printyz-order">קובץ עריכה (.printyz-order)</a></p>
+    {% if o.summary.product != 'shape' %}<p><a class="btn saveas" href="/admin/orders/{{ o.id }}/file" data-name="{{ fname }}.printyz-order" data-type="printyz-order">קובץ עריכה (.printyz-order)</a></p>{% endif %}
     <p class="muted small">בכרום / אדג' במחשב נפתח חלון "שמירה בשם" לבחירת שם ותיקייה.</p>
     <p class="muted">לפתיחה ועריכה בתוכנת PRINTYZ Studio במחשב (קובץ ← פתיחה).</p>
   </div>
@@ -40,8 +40,8 @@ document.querySelectorAll("a.saveas").forEach((a) => a.addEventListener("click",
     <p><strong>טלפון:</strong> <a href="tel:{{ o.phone }}">{{ o.phone }}</a> · <strong>אימייל:</strong> <a href="mailto:{{ o.email }}">{{ o.email }}</a></p>
     <p><strong>דיוור:</strong> {{ 'כן' if o.marketing else 'לא' }}</p>
     <p><strong>הערות:</strong> {{ o.notes or '—' }}</p>
-    <p><strong>קליקר:</strong> "{{ o.summary.text }}" · {{ o.summary.key_count }} מקשים</p>
-    <p><strong>צבעים:</strong> גוף {{ o.summary.colors.body }} · כובעים {{ o.summary.colors.cap }} · אותיות {{ o.summary.colors.legend }}</p>
+    <p><strong>מוצר:</strong> {{ order_label(o) }}</p>
+    <p><strong>צבעים:</strong> גוף {{ o.summary.colors.body }} · {{ 'משטח' if o.summary.product == 'shape' else 'כובעים' }} {{ o.summary.colors.cap }} · {{ 'עיצוב' if o.summary.product == 'shape' else 'אותיות' }} {{ o.summary.colors.legend }}</p>
     <p><strong>מחיר אוטומטי:</strong> ₪{{ '%g' % o.price }}
       ({% for l, a in o.price_breakdown %}{{ l }}: ₪{{ '%g' % a }}{% if not loop.last %} · {% endif %}{% endfor %})</p>
     {% if o.final_price %}<p><strong>מחיר סופי:</strong> ₪{{ '%g' % o.final_price }}</p>{% endif %}

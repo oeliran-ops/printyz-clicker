@@ -146,3 +146,22 @@ nav.main a.ig{display:inline-flex;align-items:center;padding:8px}
   nav.main a{padding:7px 8px;font-size:15px;white-space:nowrap}
   nav.main a.nav-home{display:none}          /* the logo is the home link */
 }
+/* shape clicker */
+.viewer .view-opts{position:absolute;inset-inline-start:10px;bottom:10px;display:flex;gap:6px}
+.viewer .view-opts button{min-height:34px;padding:4px 10px;font-size:13px}
+.viewer .view-opts button[aria-pressed=true]{background:var(--accent);color:var(--accent-ink);border-color:transparent}
+label.field .slider-row{display:flex;align-items:center;gap:8px;margin:0}
+.slider-row input[type=range]{flex:1;min-width:0}
+.slider-row input[type=number]{width:5.2em;padding:6px;border:1px solid var(--line);border-radius:8px;font:inherit}
+label.field .slider-row .unit{display:inline;font-weight:400;margin:0;color:var(--muted)}
+.shapes{grid-template-columns:repeat(auto-fill,minmax(78px,1fr))}
+.shapes .opt{padding:8px 4px;font-size:13px}
+.shapes .opt svg{width:40px;height:40px;display:block;margin:0 auto 4px}
+.cat-chips .chip{cursor:pointer;border:1px solid var(--line);background:#fff;font:inherit}
+.cat-chips .chip[aria-pressed=true]{background:var(--accent);color:var(--accent-ink);border-color:transparent}
+.bands{display:grid;gap:6px;margin-top:8px}
+.bands div{display:flex;justify-content:space-between;border:1px solid var(--line);border-radius:10px;padding:8px 12px;background:#fff}
+.bands div.on{border:2px solid var(--accent);background:#FFF8EE;font-weight:700}
+.line-row{display:flex;gap:6px;margin-bottom:8px}
+.line-row input{flex:1;min-width:0;padding:10px;border:1px solid var(--line);border-radius:10px;font:inherit}
+.line-row button{min-width:44px}

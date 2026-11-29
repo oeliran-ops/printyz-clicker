@@ -20,7 +20,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from printyz_clicker.config.customer_policy import CustomerPolicy, FilamentColor
 from printyz_clicker.edition import policy_path
 
-from . import engine, notify
+from . import engine, notify, shape
 from .db import DB, STATUSES
 from .pricing import PricingRules
 from .settings import Settings
@@ -115,6 +115,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         return f"/static/{path}?v={_asset_v[path]}"
 
     tpl.env.globals["asset"] = asset
+    tpl.env.globals["order_label"] = order_label
     tpl.env.filters["datetime"] = lambda t: time.strftime("%d/%m/%Y %H:%M", time.localtime(t))
     app.state.db, app.state.settings, app.state.pool = db, s, pool
 
@@ -151,8 +152,16 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         return page(request, "product.html", product=prod)
 
     @app.get("/clicker", response_class=HTMLResponse)
+    def clicker_choose(request: Request):
+        return page(request, "choose.html", bands=shape.bands(pricing()))
+
+    @app.get("/clicker/name", response_class=HTMLResponse)
     def clicker(request: Request):
         return page(request, "clicker.html")
+
+    @app.get("/clicker/shape", response_class=HTMLResponse)
+    def clicker_shape(request: Request):
+        return page(request, "shape.html")
 
     @app.get("/order/{token}", response_class=HTMLResponse)
     def track(request: Request, token: str):
@@ -211,6 +220,49 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         data = await request.json()
         return JSONResponse(await in_pool(engine.preview, data, db.get("policy"), pricing()))
 
+    def icon_library() -> list[dict]:
+        return db.get("shape_icons", [])
+
+    @app.get("/api/shape/config")
+    def shape_config():
+        from printyz_clicker.geometry.shape_clicker import MAX_SIZE, MIN_SIZE, SHAPE_CATEGORIES, SHAPES, shape_outline
+        from printyz_clicker.geometry.symbols import SYMBOL_CATEGORIES, SYMBOLS, sketch_to_svg, symbol_sketch
+
+        base = config()
+        pol = policy()
+        hidden = set(db.get("hidden_symbols", []))
+        shapes = [{"id": k, "name": v[0], "category": v[1], "svg": sketch_to_svg(shape_outline(k, 10))}
+                  for k, v in SHAPES.items()]
+        icons, cats, seen = [], [], set()
+        lib = icon_library()
+        for cid, (cname, ids) in SYMBOL_CATEGORIES.items():
+            members = [i for i in ids if i in SYMBOLS and i not in hidden and pol.symbols_allowed]
+            members += [f"custom:{i['id']}" for i in lib if i.get("category") == cid]
+            if members:
+                cats.append({"id": cid, "name": cname, "icons": members})
+                seen.update(members)
+        rest = [k for k in SYMBOLS if k not in seen and k not in hidden and pol.symbols_allowed]
+        rest += [f"custom:{i['id']}" for i in lib if f"custom:{i['id']}" not in seen]
+        if rest:
+            cats.append({"id": "more", "name": "עוד", "icons": rest})
+        for c in cats:
+            for i in c["icons"]:
+                if i.startswith("custom:"):
+                    it = next(x for x in lib if f"custom:{x['id']}" == i)
+                    icons.append({"id": i, "name": it["name"], "svg": it["thumb"]})
+                else:
+                    icons.append({"id": i, "name": SYMBOLS[i][0], "svg": sketch_to_svg(symbol_sketch(i))})
+        uniq = {i["id"]: i for i in icons}
+        return {"colors": base["colors"], "defaults": base["defaults"], "fonts": base["fonts"],
+                "keychain": base["keychain"], "shapes": shapes, "shape_categories": SHAPE_CATEGORIES,
+                "icons": list(uniq.values()), "icon_categories": cats, "min_size": MIN_SIZE, "max_size": MAX_SIZE,
+                "bands": shape.bands(pricing()), "svg_upload": True}
+
+    @app.post("/api/shape/preview")
+    async def api_shape_preview(request: Request):
+        data = await request.json()
+        return JSONResponse(await in_pool(shape.preview, data, db.get("policy"), pricing(), icon_library()))
+
     @app.post("/api/orders")
     async def api_order(request: Request, background: BackgroundTasks):
         body = await request.json()
@@ -222,8 +274,12 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
             raise HTTPException(400, "יש לאשר את תנאי השימוש.")
         customer = {"name": name, "email": email, "contact": phone, "notes": str(c.get("notes", ""))[:1000]}
         tmp = s.data_dir / "orders" / f"tmp-{secrets.token_hex(8)}.printyz-order"
-        res = await in_pool(engine.make_order_file, body.get("design") or {}, db.get("policy"), pricing(),
-                            customer, str(tmp))
+        if body.get("product") == "shape":
+            res = await in_pool(shape.make_order_file, body.get("design") or {}, db.get("policy"), pricing(),
+                                icon_library(), customer, str(tmp))
+        else:
+            res = await in_pool(engine.make_order_file, body.get("design") or {}, db.get("policy"), pricing(),
+                                customer, str(tmp))
         if res["errors"]:
             tmp.unlink(missing_ok=True)
             raise HTTPException(400, " ".join(res["errors"]))
@@ -233,8 +289,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         order_file = s.data_dir / "orders" / f"order-{o['id']}.printyz-order"
         tmp.rename(order_file)
         admin_url = f"{s.base_url}/admin/orders/{o['id']}"
-        txt = o["summary"].get("text", "")
-        notify.whatsapp_owner(s, f"🛎 הזמנה חדשה #{o['num']} מ־{name}: קליקר \"{txt}\" ₪{o['price']:g}\n{admin_url}")
+        notify.whatsapp_owner(s, f"🛎 הזמנה חדשה #{o['num']} מ־{name}: {order_label(o)} ₪{o['price']:g}\n{admin_url}")
         background.add_task(order_emails, o, c.get("marketing"))      # after the reply: the customer never waits
         return {"ref": o["ref"], "track_url": f"/order/{o['token']}"}
 
@@ -253,10 +308,9 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         track_url = f"{s.base_url}/order/{o['token']}"
         admin_url = f"{s.base_url}/admin/orders/{o['id']}"
         e = {k: H.escape(str(o[k] or "—")) for k in ("name", "phone", "email", "notes")}
-        txt = H.escape(o["summary"].get("text", ""))
+        label = H.escape(order_label(o))
         cols = o["summary"].get("colors", {})
-        colours = " · ".join(f"{lab} {H.escape(str(cols.get(k, '')))}" for k, lab in
-                             (("body", "גוף"), ("cap", "כובעים"), ("legend", "אותיות")))
+        colours = " · ".join(f"{lab} {H.escape(str(cols.get(k, '')))}" for k, lab in color_labels(o))
         img = ('<img src="cid:preview" alt="תצוגת הקליקר" width="520" '
                'style="max-width:100%;height:auto;border-radius:12px;background:#f3f4f6;display:block;margin:12px 0">')
         btn = ('<a href="{u}" style="display:inline-block;background:#FFAA33;color:#111;text-decoration:none;'
@@ -269,24 +323,26 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                 if not f3.exists():
                     await in_pool(engine.export_bambu, o["project"], str(f3))
                 atts.append((bambu_name(o), f3.read_bytes(), "application/octet-stream"))
-                note = "מצורף קובץ <b>מוכן להדפסה ב־Bambu Studio</b> (.3mf: פלטה 1 גוף, פלטה 2 כובעים) וקובץ עריכה לתוכנה במחשב."
+                note = "מצורף קובץ <b>מוכן להדפסה ב־Bambu Studio</b> (.3mf: פלטה 1 גוף, פלטה 2 כובעים)."
             except Exception:  # noqa: BLE001 - the order must still reach the owner
-                note = "את קובץ ההדפסה מורידים מדף ההזמנה בניהול. מצורף קובץ העריכה לתוכנה במחשב."
-            atts.append((bambu_name(o)[:-4] + ".printyz-order", order_file.read_bytes(), "application/zip"))
+                note = "את קובץ ההדפסה מורידים מדף ההזמנה בניהול."
+            if not is_shape(o):          # the desktop studio edits name clickers only
+                atts.append((bambu_name(o)[:-4] + ".printyz-order", order_file.read_bytes(), "application/zip"))
+                note += " מצורף גם קובץ עריכה לתוכנה במחשב."
             body = (f"<h2 style='margin:0'>הזמנה חדשה #{o['num']} ({o['ref']}) — ₪{o['price']:g}</h2>{img}"
-                    f"<p><b>קליקר:</b> \"{txt}\" · {o['summary'].get('key_count', '')} מקשים<br><b>צבעים:</b> {colours}<br>"
+                    f"<p><b>מוצר:</b> {label}<br><b>צבעים:</b> {colours}<br>"
                     f"<b>לקוח:</b> {e['name']} · {e['phone']} · {e['email']}<br><b>הערות:</b> {e['notes']}<br>"
                     f"<b>דיוור:</b> {'כן' if marketing else 'לא'}</p><p>{note}</p>"
                     + btn.format(u=admin_url, t="לאישור ההזמנה"))
             notify.send_email(s, s.owner_email, f"הזמנה חדשה #{o['num']} — {o['summary'].get('text', '')} — ₪{o['price']:g}",
                               f"הזמנה חדשה #{o['num']} מ־{o['name']} ({o['phone']}, {o['email']}).\n"
-                              f"טקסט: {o['summary'].get('text', '')}\nמחיר: ₪{o['price']:g}\nלאישור: {admin_url}\n",
+                              f"מוצר: {order_label(o)}\nמחיר: ₪{o['price']:g}\nלאישור: {admin_url}\n",
                               html=wrap.format(body), attachments=atts, inline=[("preview", preview, "image/png")])
         body = (f"<h2 style='margin:0'>קיבלנו את ההזמנה שלך {o['ref']}</h2><p>שלום {e['name']},</p>{img}"
-                f"<p>קליקר \"{txt}\" · ₪{o['price']:g}<br>נבדוק את ההזמנה ונשלח לך אישור וקישור לתשלום.</p>"
+                f"<p>{label} · ₪{o['price']:g}<br>נבדוק את ההזמנה ונשלח לך אישור וקישור לתשלום.</p>"
                 + btn.format(u=track_url, t="מעקב אחרי ההזמנה") + f"<p style='color:#5f6b7a'>{H.escape(s.site_name)}</p>")
         notify.send_email(s, o["email"], f"קיבלנו את ההזמנה שלך {o['ref']} — {s.site_name}",
-                          f"שלום {o['name']},\n\nקיבלנו את ההזמנה שלך (קליקר \"{o['summary'].get('text', '')}\", "
+                          f"שלום {o['name']},\n\nקיבלנו את ההזמנה שלך ({order_label(o)}, "
                           f"₪{o['price']:g}).\nמעקב אחרי ההזמנה: {track_url}\n\n{s.site_name}",
                           html=wrap.format(body), inline=[("preview", preview, "image/png")])
 
@@ -384,12 +440,12 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
     def customer_message(o: dict) -> str:
         track = f"{s.base_url}/order/{o['token']}"
         st = o["status"]
-        name, txt = o["name"], o["summary"].get("text", "")
+        name = o["name"]
         if st == "approved":
             pay = db.get("payment", {})
             how = (o["payment_link"] or
                    (f"בביט למספר {pay['bit_phone']} (בהערה: {o['ref']})" if pay.get("bit_phone") else "פרטים בדף המעקב"))
-            return (f"שלום {name}, ההזמנה שלך {o['ref']} (קליקר \"{txt}\") אושרה ✅\n"
+            return (f"שלום {name}, ההזמנה שלך {o['ref']} ({order_label(o)}) אושרה ✅\n"
                     f"לתשלום ₪{(o['final_price'] or o['price']):g}: {how}\nמעקב: {track}")
         if st == "in_production":
             return (f"שלום {name}, התשלום התקבל והקליקר שלך בייצור 🛠\n"
@@ -461,7 +517,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         return admin_page(request, "admin/settings.html", pol=policy(), pr=PricingRules.from_dict(pricing()),
                           palette=STANDARD_PALETTE, mail=notify.email_status(s),
                           contact=db.get("contact", {}), fonts=engine.fonts().customer_fonts(),
-                          payment=db.get("payment", {}))
+                          payment=db.get("payment", {}), bands=shape.bands(pricing()))
 
     @app.post("/admin/test-email")
     async def admin_test_email(request: Request, csrf: str = Form("")):
@@ -530,12 +586,53 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         pol.shop_name = form.get("shop_name", pol.shop_name)[:60]
         db.put("policy", pol.to_dict())
         pr = PricingRules.from_dict({k: form.get(f"price_{k}", v) for k, v in PricingRules().to_dict().items()})
-        db.put("pricing", pr.to_dict())
+        prd = pr.to_dict()
+        bands = []
+        for i in range(4):
+            try:
+                bands.append([float(form.get(f"band_size_{i}", "")), float(form.get(f"band_price_{i}", ""))])
+            except ValueError:
+                continue
+        prd["shape_bands"] = shape.bands({"shape_bands": bands})
+        db.put("pricing", prd)
         db.put("contact", {k: form.get(f"contact_{k}", "")[:2000 if k == "about" else 200] for k in
                            ("phone", "whatsapp", "email", "instagram", "facebook", "about",
                             "legal_name", "business_id", "city", "delivery", "production_days")})
         db.put("payment", {k: form.get(f"pay_{k}", "").strip()[:300] for k in ("bit_phone", "bit_link", "note")})
         return RedirectResponse("/admin/settings?saved=1", 303)
+
+    # ---- icon library (shape clicker) --------------------------------------------------------
+    @app.get("/admin/icons", response_class=HTMLResponse)
+    def admin_icons(request: Request, error: str = ""):
+        require_admin(request)
+        from printyz_clicker.geometry.symbols import SYMBOL_CATEGORIES
+
+        cats = {k: v[0] for k, v in SYMBOL_CATEGORIES.items()} | {"more": "עוד"}
+        return admin_page(request, "admin/icons.html", icons=icon_library(), cats=cats, error=error)
+
+    @app.post("/admin/icons")
+    async def admin_icons_save(request: Request, csrf: str = Form(""), name: str = Form(""),
+                               category: str = Form("more"), file: UploadFile | None = File(None),
+                               delete: str = Form("")):
+        require_admin(request)
+        check_csrf(request, csrf)
+        lib = icon_library()
+        if delete:
+            db.put("shape_icons", [i for i in lib if i["id"] != delete])
+            return RedirectResponse("/admin/icons", 303)
+        import urllib.parse as U
+
+        try:
+            if not file or not file.filename:
+                raise ValueError("בחרו קובץ SVG.")
+            svg = shape.clean_svg((await file.read(shape.MAX_SVG_BYTES + 1)).decode("utf-8", "replace"))
+            thumb = await in_pool(shape.svg_thumb, svg)
+        except ValueError as e:
+            return RedirectResponse("/admin/icons?error=" + U.quote(str(e)), 303)
+        lib.append({"id": secrets.token_hex(4), "name": (name.strip() or "אייקון")[:40],
+                    "category": category[:20], "svg": svg, "thumb": thumb})
+        db.put("shape_icons", lib)
+        return RedirectResponse("/admin/icons", 303)
 
     # ---- gallery ------------------------------------------------------------------------------
     @app.get("/admin/products", response_class=HTMLResponse)
@@ -646,6 +743,24 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         return page(request, f"{doc}.html")
 
     return app
+
+
+def is_shape(o: dict) -> bool:
+    return (o.get("summary") or {}).get("product") == "shape"
+
+
+def order_label(o: dict) -> str:
+    """One readable line for any order (emails, admin, tracking page)."""
+    sm = o.get("summary") or {}
+    if sm.get("product") == "shape":
+        return f"קליקר צורה {sm.get('shape', '')} {sm.get('size', 0):g} מ״מ — \"{sm.get('text', '')}\""
+    return f"קליקר \"{sm.get('text', '')}\" · {sm.get('key_count', '')} מקשים"
+
+
+def color_labels(o: dict) -> tuple:
+    if is_shape(o):
+        return (("body", "גוף"), ("cap", "משטח"), ("legend", "עיצוב"))
+    return (("body", "גוף"), ("cap", "כובעים"), ("legend", "אותיות"))
 
 
 def __getattr__(name):            # `uvicorn printyz_web.app:app` creates the app lazily

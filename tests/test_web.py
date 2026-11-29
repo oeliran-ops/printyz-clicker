@@ -377,3 +377,99 @@ def test_pages_have_link_preview_and_legal_content(client):
     assert "טובין שיוצרו במיוחד" in client.get("/terms").text
     priv = client.get("/privacy").text
     assert "Hetzner" in priv and "IP" in priv
+
+
+# ---------------------------------------------------------------------------------- shape clicker
+SHAPE = {"shape": "heart", "size": 40, "content": "icon", "icon": "star", "colors": {},
+         "keychain": {"enabled": True, "side": "bottom"}}
+TRIANGLE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2 L22 22 L2 22 Z"/></svg>'
+
+
+def test_chooser_and_both_configurators(client):
+    page = client.get("/clicker").text
+    assert 'href="/clicker/shape"' in page and 'href="/clicker/name"' in page
+    assert "₪15" in page and "₪30" in page                       # size bands shown up front
+    assert "shape.js" in client.get("/clicker/shape").text
+    assert "clicker.js" in client.get("/clicker/name").text
+    for js in ("shape.js", "viewer.js", "ui.js"):
+        assert client.get(f"/static/js/{js}").status_code == 200
+
+
+def test_shape_config_lists_shapes_icons_and_bands(client):
+    cfg = client.get("/api/shape/config").json()
+    ids = {s["id"] for s in cfg["shapes"]}
+    assert {"circle", "heart", "star", "magen_david"} <= ids
+    assert any(c["id"] == "holidays" and "chanukiah" in c["icons"] for c in cfg["icon_categories"])
+    assert cfg["bands"][0] == [35, 15.0] and cfg["min_size"] == 20 and cfg["max_size"] == 70
+
+
+@pytest.mark.parametrize("size,price", [(20, 15), (35, 15), (36, 20), (50, 20), (60, 25), (70, 30)])
+def test_shape_price_follows_size_band(size, price):
+    from printyz_web.shape import shape_price
+
+    assert shape_price(size, {})[0] == price
+
+
+def test_shape_preview_builds_real_parts(client):
+    r = client.post("/api/shape/preview", json=SHAPE).json()
+    assert r["errors"] == [] and r["price"] == 20
+    roles = {p["role"] for p in r["parts"]}
+    assert roles == {"body", "cap", "legend"}
+    r = client.post("/api/shape/preview", json=SHAPE | {"show_switch": True, "size": 500}).json()
+    assert {"switch", "stem"} <= {p["role"] for p in r["parts"]}
+    assert r["size"] == 70 and r["price"] == 30                    # clamped, never trusted
+
+
+def test_shape_preview_text_and_svg(client):
+    r = client.post("/api/shape/preview", json=SHAPE | {"content": "text", "text": "שנה\nטובה",
+                                                        "shape": "outline"}).json()
+    assert r["errors"] == [] and any(p["role"] == "legend" for p in r["parts"])
+    r = client.post("/api/shape/preview", json=SHAPE | {"content": "svg", "svg": TRIANGLE}).json()
+    assert r["errors"] == []
+    for bad in ('<!DOCTYPE svg [<!ENTITY x "y">]><svg/>', "<svg><script>alert(1)</script></svg>", "x" * 300_000):
+        r = client.post("/api/shape/preview", json=SHAPE | {"content": "svg", "svg": bad}).json()
+        assert r["errors"] and r["parts"] == []
+
+
+def test_shape_order_flow(client):
+    notify.OUTBOX.clear()
+    r = client.post("/api/orders", json={"product": "shape", "design": SHAPE | {"size": 60}, "customer": CUSTOMER})
+    assert r.status_code == 200, r.text
+    o = client.app.state.db.order_by_token(r.json()["track_url"].rsplit("/", 1)[1])
+    assert o["price"] == 25 and o["summary"]["product"] == "shape" and o["project"]["product"] == "shape"
+    owner = [m for m in notify.OUTBOX if m["to"] == "owner@example.com"][0]
+    assert any(a.endswith(".3mf") for a in owner["attachments"])
+    assert not any(a.endswith(".printyz-order") for a in owner["attachments"])     # desktop edits name clickers only
+    assert "קליקר צורה לב 60" in owner["html"]
+    assert "קליקר צורה" in client.get(r.json()["track_url"]).text
+    login(client)
+    assert client.get(f"/admin/orders/{o['id']}/bambu.3mf").status_code == 200
+    assert client.get(f"/admin/orders/{o['id']}/preview.png").headers["content-type"] == "image/png"
+
+
+def test_admin_icon_library_and_shape_bands(client):
+    csrf, _ = login(client)
+    r = client.post("/admin/icons", data={"csrf": csrf, "name": "משולש", "category": "holidays"},
+                    files={"file": ("t.svg", TRIANGLE.encode(), "image/svg+xml")}, follow_redirects=False)
+    assert r.status_code == 303 and "error" not in r.headers["location"]
+    lib = client.app.state.db.get("shape_icons")
+    assert lib and lib[-1]["name"] == "משולש" and "<svg" in lib[-1]["thumb"]
+    icon_id = f"custom:{lib[-1]['id']}"
+    cfg = client.get("/api/shape/config").json()
+    assert any(c["id"] == "holidays" and icon_id in c["icons"] for c in cfg["icon_categories"])
+    assert client.post("/api/shape/preview", json=SHAPE | {"icon": icon_id}).json()["errors"] == []
+    r = client.post("/admin/icons", data={"csrf": csrf, "name": "רע"},
+                    files={"file": ("x.svg", b"<svg><script/></svg>", "image/svg+xml")}, follow_redirects=False)
+    assert "error=" in r.headers["location"]
+    client.post("/admin/icons", data={"csrf": csrf, "delete": lib[-1]["id"]})
+    assert not any(i["id"] == lib[-1]["id"] for i in client.app.state.db.get("shape_icons"))
+
+    page = client.get("/admin/settings").text
+    names = re.findall(r'name="color_name" value="([^"]*)"', page)
+    hexes = re.findall(r'name="color_hex" value="([^"]*)"', page)
+    data = {"csrf": csrf, "max_keys": "10", "keychain": "on", "symbols_allowed": "on", "color_name": names,
+            "color_hex": hexes, "color_stock": [str(i) for i in range(len(names))],
+            "band_size_0": "40", "band_price_0": "18", "band_size_1": "70", "band_price_1": "28"}
+    client.post("/admin/settings", data=data)
+    assert client.get("/api/shape/config").json()["bands"] == [[40.0, 18.0], [70.0, 28.0]]
+    assert client.post("/api/shape/preview", json=SHAPE | {"size": 45}).json()["price"] == 28

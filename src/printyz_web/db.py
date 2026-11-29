@@ -208,7 +208,7 @@ class _Stats:
                      "GROUP BY ref ORDER BY visitors DESC LIMIT 10")
             dev = q("SELECT mobile, COUNT(DISTINCT visitor||day) AS visitors FROM visits WHERE day>=? GROUP BY mobile")
             tot = c.execute("SELECT COUNT(*), COUNT(DISTINCT visitor||day) FROM visits WHERE day>=?", (since,)).fetchone()
-            designers = c.execute("SELECT COUNT(DISTINCT visitor||day) FROM visits WHERE day>=? AND path='/clicker'",
+            designers = c.execute("SELECT COUNT(DISTINCT visitor||day) FROM visits WHERE day>=? AND path LIKE '/clicker%'",
                                   (since,)).fetchone()[0]
             import time as _t
             ts = _t.mktime(_t.strptime(since, "%Y-%m-%d"))

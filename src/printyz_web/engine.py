@@ -165,8 +165,12 @@ def export_bambu(project_d: dict, out_path: str, plates: int = 2) -> str:
     from printyz_clicker.geometry.builder import build_project
     from printyz_clicker.validation.checks import validate
 
-    p = Project.from_dict(project_d)
-    res = build_project(p, fonts(), include_switches=False)
+    if project_d.get("product") == "shape":
+        from .shape import build_from_project
+
+        res = build_from_project(project_d)
+    else:
+        res = build_project(Project.from_dict(project_d), fonts(), include_switches=False)
     if not res.ok:
         raise RuntimeError("; ".join(res.errors))
     rep = validate(res)

@@ -1,0 +1,35 @@
+{% extends "admin/_base.html" %}
+{% block title %}אייקונים — ניהול{% endblock %}
+{% block admin %}
+<h1>אייקונים לקליקר צורה</h1>
+<p class="muted">אייקונים שתעלה כאן מופיעים ללקוחות בעמוד "קליקר צורה" בקטגוריה שתבחר, לצד האייקונים המובנים.
+קובץ SVG עם צורות <b>מלאות</b> (לא קווים בלבד), עד 200KB. כל קובץ נבדק שאפשר להדפיס אותו לפני שהוא נשמר.</p>
+{% if error %}<p class="msg err" role="alert">{{ error }}</p>{% endif %}
+<form class="adm-form" method="post" enctype="multipart/form-data">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>שם האייקון <input type="text" name="name" maxlength="40" required placeholder="לדוגמה: כתר מלכה"></label>
+  <label>קטגוריה <select name="category">
+    {% for k, v in cats.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}
+  </select></label>
+  <label>קובץ SVG <input type="file" name="file" accept=".svg,image/svg+xml" required></label>
+  <button class="btn primary" type="submit">הוספה לספרייה</button>
+</form>
+
+<h2>האייקונים שלך ({{ icons|length }})</h2>
+{% if not icons %}<p class="muted">עדיין לא הועלו אייקונים.</p>{% endif %}
+<div class="icon-lib">
+{% for i in icons %}
+  <form method="post" class="icon-card">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="icon-thumb">{{ i.thumb|safe }}</div>
+    <div><b>{{ i.name }}</b><br><span class="muted small">{{ cats.get(i.category, i.category) }}</span></div>
+    <button class="btn" type="submit" name="delete" value="{{ i.id }}" onclick="return confirm('למחוק את האייקון?')">מחיקה</button>
+  </form>
+{% endfor %}
+</div>
+<style>
+.icon-lib{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:.7rem}
+.icon-card{border:1px solid #e2e5ea;border-radius:10px;padding:.6rem;display:grid;gap:.4rem;justify-items:center;text-align:center}
+.icon-thumb svg{width:64px;height:64px}
+</style>
+{% endblock %}

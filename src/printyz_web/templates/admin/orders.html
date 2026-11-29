@@ -25,7 +25,7 @@
   <td><a href="/admin/orders/{{ o.id }}">#{{ o.num }}</a></td>
   <td>{{ o.created | int | datetime }}</td>
   <td>{{ o.name }}<br><span class="muted">{{ o.phone }}</span></td>
-  <td>"{{ o.summary.text }}" · {{ o.summary.key_count }} מקשים</td>
+  <td>{{ order_label(o) }}</td>
   <td>₪{{ '%g' % (o.final_price or o.price) }}</td>
   <td><span class="badge {{ o.status }}">{{ o.status_label }}</span></td>
 </tr>

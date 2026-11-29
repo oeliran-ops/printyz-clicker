@@ -321,6 +321,10 @@ class SvgImportError(ValueError):
     pass
 
 
+MAX_SVG_LOOPS = 400
+MAX_SVG_POINTS = 600
+
+
 def svg_sketch(path: str) -> tuple[Sketch, list[str]]:
     """Import filled shapes from an SVG file. Returns (sketch, warnings). Raises SvgImportError
     for files that cannot become printable geometry (spec 20)."""
@@ -348,7 +352,9 @@ def svg_sketch(path: str) -> tuple[Sketch, list[str]]:
                 continue
             if abs(sub.start - sub.end) > 1e-3 * max(1.0, sub.length()):
                 warnings.append("נמצא מסלול פתוח — נסגר אוטומטית. / open path closed automatically.")
-            n = max(24, int(sub.length() / 0.5))
+            if len(loops) >= MAX_SVG_LOOPS:
+                raise SvgImportError("קובץ ה־SVG מורכב מדי. / SVG has too many shapes.")
+            n = max(24, min(MAX_SVG_POINTS, int(sub.length() / 0.5)))   # bounded work per contour
             pts = np.array([sub.point(t) for t in np.linspace(0, 1, n, endpoint=False)])
             loops.append(np.stack([pts.real, -pts.imag], 1))        # SVG y points down
     if not loops:
