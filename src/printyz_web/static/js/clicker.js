@@ -73,10 +73,39 @@ const showParts = viewer.showParts;
 // ------------------------------------------------------------------ preview requests
 let timer = null, seq = 0;
 function update() {
+  remember();
   saveDesign();
   clearTimeout(timer);
   timer = setTimeout(requestPreview, 300);
 }
+
+// ------------------------------------------------------------------ undo: one step back per change
+// The steps are kept for this visit (sessionStorage); undo puts the previous design back and redraws
+// the page from it.
+const UNDO = "printyz.clicker.undo.v1";
+let committed = null, lastPush = 0;
+function undoStack() { try { return JSON.parse(sessionStorage.getItem(UNDO) || "[]"); } catch (e) { return []; } }
+function remember() {
+  const now = JSON.stringify(state);
+  if (committed !== null && now !== committed) {
+    const st = undoStack();
+    if (Date.now() - lastPush > 900 || !st.length) st.push(committed);   // typing = one step
+    lastPush = Date.now();
+    try { sessionStorage.setItem(UNDO, JSON.stringify(st.slice(-60))); } catch (e) { /* full */ }
+  }
+  committed = now;
+  $("#undo").disabled = !undoStack().length;
+}
+$("#undo").addEventListener("click", () => {
+  const st = undoStack();
+  if (!st.length) return;
+  const prev = JSON.parse(st.pop());
+  try {
+    sessionStorage.setItem(UNDO, JSON.stringify(st));
+    sessionStorage.setItem(STORE, JSON.stringify({ ...prev, step: currentStep, t: Date.now() }));
+  } catch (e) { /* ignore */ }
+  location.reload();
+});
 
 // One request at a time: while the server is building, further changes only mark the design dirty, and
 // the latest design is sent once the build is done - no queue of stale builds while the customer types.
@@ -137,18 +166,11 @@ function go(step) {
   saveDesign();
   $$(".steps button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.step === step)));
   $$(".step").forEach((s) => s.classList.toggle("on", s.dataset.step === step));
-  $("#next").textContent = step === "order" ? "שליחת ההזמנה" : "המשך";
-  $("#back").hidden = order.indexOf(step) === 0;
+  if (!sending) $("#next").textContent = step === "order" ? "שליחת ההזמנה" : "המשך";
   $(".cfg").classList.toggle("ordering", step === "order");
   document.querySelector(`.steps button[data-step="${step}"]`).scrollIntoView({ inline: "center", block: "nearest" });
 }
 $$(".steps button").forEach((b) => b.addEventListener("click", () => go(b.dataset.step)));
-$("#back").addEventListener("click", () => {
-  const cur = $(".steps button[aria-selected=true]").dataset.step;
-  let i = order.indexOf(cur) - 1;
-  while (i > 0 && document.querySelector(`.steps button[data-step="${order[i]}"]`).hidden) i--;
-  go(order[Math.max(0, i)]);
-});
 $("#next").addEventListener("click", () => {
   const cur = $(".steps button[aria-selected=true]").dataset.step;
   if (cur === "order") return $("#order-form").requestSubmit();
@@ -158,23 +180,32 @@ $("#next").addEventListener("click", () => {
 });
 
 // ------------------------------------------------------------------ order
+// both "send" buttons act together: one order, however many clicks
+let sending = false;
+function setSending(on) {
+  sending = on;
+  for (const b of [$("#submit"), $("#next")]) {
+    b.disabled = on;
+    b.textContent = on ? "שולח…" : (b.id === "next" && currentStep !== "order" ? "המשך" : "שליחת ההזמנה");
+  }
+}
 $("#order-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
+  if (sending) return;
   const f = ev.target;
   if (!f.reportValidity()) return;
-  const btn = $("#submit");
-  btn.disabled = true; btn.textContent = "שולח…";
+  setSending(true);
   try {
     const r = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ design: design(), customer: { name: f.name.value, email: f.email.value, phone: f.phone.value,
         notes: f.notes.value, marketing: f.marketing.checked, terms: f.terms.checked } }) });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || "שגיאה");
-    try { sessionStorage.removeItem(STORE); } catch (e) { /* ignore */ }   // ordered: next design starts fresh
-    location.href = data.track_url;
+    try { sessionStorage.removeItem(STORE); sessionStorage.removeItem(UNDO); } catch (e) { /* ignore */ }
+    location.href = data.track_url;                                 // ordered: next design starts fresh
   } catch (e) {
     showMessages([String(e.message || e)], []);
-    btn.disabled = false; btn.textContent = "שליחת ההזמנה";
+    setSending(false);
   }
 });
 
@@ -261,9 +292,11 @@ async function init() {
   $("#size").addEventListener("input", (e) => { state.size_pct = +e.target.value; $("#size-out").textContent = `${e.target.value}%`; update(); });
   $("#reset-design").addEventListener("click", () => {
     if (!confirm("להתחיל עיצוב חדש? העיצוב הנוכחי יימחק.")) return;
-    try { sessionStorage.removeItem(STORE); } catch (e) { /* ignore */ }
+    try { sessionStorage.removeItem(STORE); sessionStorage.removeItem(UNDO); } catch (e) { /* ignore */ }
     location.reload();
   });
+  committed = JSON.stringify(state);
+  $("#undo").disabled = !undoStack().length;
   go(currentStep);
   update();
 }

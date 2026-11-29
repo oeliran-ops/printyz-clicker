@@ -149,6 +149,8 @@ class ShapeSpec:
     with_text: bool = False              # icon / svg content: add the text lines under the picture
     icon: str = "star"                   # symbol id (content == "icon")
     svg_path: str = ""                   # file path (content == "svg")
+    svg_layers: list = field(default_factory=list)    # multi-colour SVG: one file per colour, paint order
+    layer_colors: list = field(default_factory=list)  # filament colour of each layer
     text: str = ""                       # content == "text"
     font_path: str = ""
     font_id: str = ""                    # registry id of the font (kept with orders)
@@ -187,9 +189,43 @@ def _text_sketch(spec: ShapeSpec) -> Sketch | None:
     return Sketch(sk.faces()) if sk.faces() else None
 
 
+def _norm(sk: Sketch, ref: Sketch) -> Sketch:
+    """Scale / move `sk` the way `ref` is normalised into the 10-unit box (shared by colour layers)."""
+    bb = ref.bounding_box()
+    s = 10.0 / max(bb.size.X, bb.size.Y)
+    return Sketch((Pos(-bb.center().X * s, -bb.center().Y * s) * sk.scale(s)).faces())
+
+
+def svg_layer_sketches(spec: ShapeSpec) -> tuple[list[Sketch], list[str]]:
+    """The colour layers, normalised together; each layer minus the layers painted over it."""
+    from .symbols import svg_sketch
+
+    raw, warnings = [], []
+    for f in spec.svg_layers:
+        sk, w = svg_sketch(f, normalise=False)
+        raw.append(Sketch([x if x.normal_at().Z > 0 else -x for x in sk.faces()]))
+        warnings += w
+    union = Sketch()
+    for sk in raw:
+        union += sk
+    out = []
+    for i, sk in enumerate(raw):
+        for later in raw[i + 1:]:
+            sk = sk - later
+        sk = Sketch(sk.faces())
+        out.append(_norm(sk, union) if sk.faces() else Sketch())
+    return out, warnings
+
+
 def _picture_sketch(spec: ShapeSpec) -> tuple[Sketch | None, list[str]]:
     if spec.content == "icon" and spec.icon:
         return symbol_sketch(spec.icon), []
+    if spec.content == "svg" and len(spec.svg_layers) > 1:
+        layers, w = svg_layer_sketches(spec)
+        union = Sketch()
+        for sk in layers:
+            union += sk
+        return Sketch(union.faces()), w
     if spec.content == "svg" and spec.svg_path:
         from .symbols import svg_sketch
 
@@ -219,8 +255,10 @@ def content_sketch(spec: ShapeSpec) -> tuple[Sketch | None, list[str]]:
     return Sketch((pic + txt).faces()), warnings
 
 
-def place_content(spec: ShapeSpec, outline: Sketch) -> tuple[Sketch | None, list[str]]:
-    """Scale, rotate and move the content, then keep it inside the plate (with EDGE_MARGIN)."""
+def place_content(spec: ShapeSpec, outline: Sketch, layers: list | None = None):
+    """Scale, rotate and move the content, then keep it inside the button (with EDGE_MARGIN) - it never
+    reaches past the edge. With `layers` (normalised like the content) the same placement is applied to
+    each and the result is (list of layer sketches, warnings)."""
     base, warnings = content_sketch(spec)
     if base is None:
         return None, warnings
@@ -238,23 +276,28 @@ def place_content(spec: ShapeSpec, outline: Sketch) -> tuple[Sketch | None, list
         pct = 1.0
     s = min(box_w / bb.size.X, box_h / bb.size.Y) * pct
     if spec.shape == "outline":                               # exactly the scale outline_shape used
-        s = (max(MIN_SIZE, min(MAX_SIZE, spec.size)) - 2 * OUTLINE_GROW) / max(bb.size.X, bb.size.Y)
-    sk = Sketch(base.scale(s).faces())
-    bb = sk.bounding_box()
-    sk = Pos(-bb.center().X, -bb.center().Y) * sk
+        s = (effective_size(spec) - 2 * OUTLINE_GROW) / max(bb.size.X, bb.size.Y)
+    cbb = Sketch(base.scale(s).faces()).bounding_box()
     rot = max(-180.0, min(180.0, spec.rotation))
     lim = max(obb.size.X, obb.size.Y) / 2
     ox, oy = max(-lim, min(lim, spec.offset_x)), max(-lim, min(lim, spec.offset_y))
     if spec.shape == "outline":
-        ox = oy = 0.0                                           # the plate follows the content
-    sk = Pos(ox, oy) * (Rot(0, 0, rot) * sk)
-    if not isinstance(sk, Sketch):
-        sk = Sketch(sk.faces())
-    if spec.shape == "outline":                               # the plate was grown around it: nothing to clip
-        return sk, warnings
+        ox = oy = 0.0                                           # the button follows the content
+
+    def place(x: Sketch) -> Sketch:
+        x = Pos(-cbb.center().X, -cbb.center().Y) * Sketch(x.scale(s).faces())
+        x = Pos(ox, oy) * (Rot(0, 0, rot) * x)
+        return x if isinstance(x, Sketch) else Sketch(x.faces())
+
+    sk = place(base)
     inside = inset(outline, EDGE_MARGIN)
     if inside is None:
         return None, warnings + ["הצורה קטנה מדי לתוכן. / shape too small for content."]
+    if layers is not None:
+        out = []
+        for lay in layers:
+            out.append(Sketch((place(lay) & inside).faces()) if lay.faces() else Sketch())
+        return out, warnings
     area0 = sum(f.area for f in sk.faces())
     clipped = Sketch((sk & inside).faces()) if sk.faces() else sk
     area1 = sum(f.area for f in clipped.faces())
@@ -268,7 +311,9 @@ def place_content(spec: ShapeSpec, outline: Sketch) -> tuple[Sketch | None, list
     return clipped, warnings
 
 
-OUTLINE_BORDER = 3.0     # button border around the content for the "outline" shape (mm)
+OUTLINE_BORDER = 2.0     # button border around the content for the custom (outline) shape (mm)
+OUTLINE_CLOSING = 1.0    # how much gaps between letters are bridged (small = follows the font closely)
+OUTLINE_MIN_CONTENT = 16.0   # the content's shorter side at least this (mm), so it covers the switch
 OUTLINE_GROW = OUTLINE_BORDER + SHAPE_CLICKER.wall + SHAPE_CLICKER.gap   # content edge -> base edge
 
 
@@ -284,7 +329,7 @@ def outline_shape(spec: ShapeSpec, size: float) -> tuple[Sketch, list[str]]:
     sk = Pos(-bb.center().X, -bb.center().Y) * (Rot(0, 0, max(-180.0, min(180.0, spec.rotation))) * sk)
     # 2-D growth with Clipper (manifold3d): always terminates, unlike OCC offsets on complex glyphs
     wg = SHAPE_CLICKER.wall + SHAPE_CLICKER.gap
-    button = _grow_outline(sk, OUTLINE_BORDER, BODY_FOOTPRINT - 2 * wg, closing=2.0)
+    button = _grow_outline(sk, OUTLINE_BORDER, BODY_FOOTPRINT - 2 * wg, closing=OUTLINE_CLOSING)
     plate = inset(button, -wg) if button is not None else None       # the base: the button + wall + gap
     if plate is None:
         return Sketch() + Circle(size / 2), warnings + ["לא ניתן לבנות מתאר — הוצג עיגול. / outline failed: circle used."]
@@ -299,20 +344,28 @@ def _wire_points(w, step: float):
     from build123d import GeomType
 
     pts: list = []
-    for e in w.order_edges():
+    end = None
+    edges = w.order_edges()
+    for e in edges:
         if e.geom_type == GeomType.LINE:
             seg = [e.position_at(0), e.position_at(1)]
         else:
             n = max(2, int(e.length / step))
             seg = e.positions([i / n for i in range(n + 1)])
         seg = [(p.X, p.Y) for p in seg]
-        if pts:                                 # edges may run either way: continue from the last point
-            last = pts[-1]
-            d0 = (seg[0][0] - last[0]) ** 2 + (seg[0][1] - last[1]) ** 2
-            d1 = (seg[-1][0] - last[0]) ** 2 + (seg[-1][1] - last[1]) ** 2
+        if end is None and len(edges) > 1:     # first edge: run it towards the second edge
+            nxt = [(q.X, q.Y) for q in (edges[1].position_at(0), edges[1].position_at(1))]
+            d0 = min((seg[0][0] - x) ** 2 + (seg[0][1] - y) ** 2 for x, y in nxt)
+            d1 = min((seg[-1][0] - x) ** 2 + (seg[-1][1] - y) ** 2 for x, y in nxt)
+            if d0 < d1:
+                seg.reverse()
+        elif end is not None:                   # edges may run either way: continue from the last end
+            d0 = (seg[0][0] - end[0]) ** 2 + (seg[0][1] - end[1]) ** 2
+            d1 = (seg[-1][0] - end[0]) ** 2 + (seg[-1][1] - end[1]) ** 2
             if d1 < d0:
                 seg.reverse()
         pts.extend(seg[:-1])
+        end = seg[-1]
     return np.array(pts)
 
 
@@ -370,11 +423,36 @@ def _from_xs(xs) -> Sketch | None:
 
 
 def effective_size(spec: ShapeSpec) -> float:
-    """The size that is built: within 20-70 mm and never smaller than the switch body needs."""
+    """The size that is built: within 20-70 mm and never smaller than the switch body needs. A custom
+    (outline) shape is at least as big as makes the content's shorter side OUTLINE_MIN_CONTENT."""
     size = max(MIN_SIZE, min(MAX_SIZE, spec.size))
     if spec.shape != "outline" and spec.shape in SHAPES:
         size = max(size, float(full_base_size(spec.shape)))
-    return min(size, MAX_SIZE)
+    elif spec.shape == "outline":
+        bb = _cached(("content-bb",) + _content_key(spec), lambda: _content_bb(spec))
+        if bb is not None:
+            w, h = bb
+            size = max(size, math.ceil(OUTLINE_MIN_CONTENT * max(w, h) / max(min(w, h), 1e-6) + 2 * OUTLINE_GROW))
+    return float(min(size, MAX_SIZE))
+
+
+def _content_bb(spec: ShapeSpec):
+    sk, _ = content_sketch(spec)
+    if sk is None:
+        return None
+    bb = sk.bounding_box()
+    return bb.size.X, bb.size.Y
+
+
+def _content_key(spec: ShapeSpec) -> tuple:
+    svg = b""
+    if spec.svg_path:
+        with open(spec.svg_path, "rb") as f:
+            svg = f.read()
+    for f in spec.svg_layers:
+        with open(f, "rb") as fh:
+            svg += fh.read()
+    return (spec.content, spec.with_text, spec.icon, hash(svg), spec.text, spec.font_path)
 
 
 def plate_outline(spec: ShapeSpec) -> tuple[Sketch, list[str]]:
@@ -434,18 +512,37 @@ def shape_cap(spec: ShapeSpec, style=None, outline: Sketch | None = None, keycap
 
 
 def add_content(spec: ShapeSpec, style, outline: Sketch, button):
-    """Flush inlay: the content is cut INLAY_DEPTH into the button top and printed in its own colour."""
+    """Flush inlay: the content is cut INLAY_DEPTH into the button top and printed in its own colour.
+    Returns (button, inlay or None, warnings); the coloured parts are in content_inlays()."""
+    button, inlays, warnings = content_inlays(spec, style, outline, button)
+    if not inlays:
+        return button, None, warnings
+    combined = inlays[0][1]
+    for _, x in inlays[1:]:
+        combined = combined + x
+    return button, combined, warnings
+
+
+def content_inlays(spec: ShapeSpec, style, outline: Sketch, button):
+    """(button with the pocket, [(colour, inlay solid)], warnings). A multi-colour SVG gives one inlay
+    per colour layer (the same placement for all); everything else one inlay in content_color."""
     btn = inset(outline, SHAPE_CLICKER.wall + SHAPE_CLICKER.gap)
     content, warnings = place_content(spec, btn)
     if content is None:
-        return button, None, warnings
+        return button, [], warnings
     h = style.height
-    inlay = Pos(0, 0, h - INLAY_DEPTH) * extrude(content, INLAY_DEPTH)
+    parts = [(spec.content_color, content)]
+    if spec.content == "svg" and len(spec.svg_layers) > 1:
+        layers, _ = svg_layer_sketches(spec)
+        placed, _ = place_content(spec, btn, layers)
+        cols = list(spec.layer_colors) + [spec.content_color] * len(placed)
+        parts = [(cols[i], lay) for i, lay in enumerate(placed) if lay.faces()]
+    inlays = [(c, Pos(0, 0, h - INLAY_DEPTH) * extrude(x, INLAY_DEPTH)) for c, x in parts]
     cut = button - Pos(0, 0, h - INLAY_DEPTH) * extrude(content, INLAY_DEPTH + 0.5)
     solids = cut.solids()
     if len(solids) != 1:
         raise ValueError(f"button produced {len(solids)} solids")
-    return solids[0], inlay, warnings
+    return solids[0], inlays, warnings
 
 
 def shape_project(spec: ShapeSpec) -> Project:
@@ -522,8 +619,8 @@ def _shape_key(spec: ShapeSpec) -> tuple:
     """Everything the outline depends on."""
     if spec.shape != "outline":
         return (spec.shape, effective_size(spec))
-    return ("outline", effective_size(spec), spec.content, spec.with_text, spec.icon, spec.svg_path and
-            hash(open(spec.svg_path, "rb").read()), spec.text, spec.font_path, round(spec.rotation, 2))
+    return ("outline", effective_size(spec)) + _content_key(spec) + (round(spec.rotation, 2),)
+
 
 
 def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
@@ -561,7 +658,7 @@ def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
         plain = dataclasses.replace(spec, content="none", with_text=False)
         button, _, _ = _cached(("button",) + key, lambda: shape_cap(
             plain, res.style, outline, cap_part.local, skirt_z=skirt_world - dz, keepout_z=keepout_world - dz))
-        plate, inlay, warns = add_content(spec, res.style, outline, button)
+        plate, inlays, warns = content_inlays(spec, res.style, outline, button)
         base = _cached(("base", spec.keychain, spec.keychain_side) + key, lambda: shaped_base(
             spec, outline, body_part.solid, mech.body, dx, dy, rim))
     except ValueError as e:
@@ -574,7 +671,7 @@ def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
     res.parts.append(Part(f"{tag}_cap", "cap", _cached(("placed", id(plate)), lambda: Pos(dx, dy, dz) * plate)
                           if plate is button else Pos(dx, dy, dz) * plate, spec.plate_color, cap_part.key_id,
                           group=tag, local=plate))
-    if inlay is not None:
-        res.parts.append(Part(f"{tag}_legend", "legend", Pos(dx, dy, dz) * inlay, spec.content_color,
-                              cap_part.key_id, group=tag, local=inlay))
+    for i, (colour, inlay) in enumerate(inlays):
+        res.parts.append(Part(f"{tag}_legend" + (f"_{i + 1}" if i else ""), "legend", Pos(dx, dy, dz) * inlay,
+                              colour, cap_part.key_id, group=tag, local=inlay))
     return res

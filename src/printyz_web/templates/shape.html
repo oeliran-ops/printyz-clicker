@@ -48,10 +48,17 @@
     <div class="step on" data-step="shape" role="tabpanel">
       <h2>בחרו צורה</h2>
       <div id="shape-cats"></div>
+      <div id="outline-text" hidden>
+        <h3 class="sub">הטקסט שיקבע את הצורה</h3>
+        <div id="lines-shape"></div>
+        <label class="field"><span>גופן</span><select id="font-shape" class="select"></select></label>
+        <p class="muted small">הקליקר מקבל את צורת הכיתוב בגופן שבחרתם. אפשר להחליף לאייקון או לציור במסך "עיצוב".</p>
+      </div>
       <details class="about-product"><summary>מה זה קליקר צורה?</summary>
         <div class="prose" style="padding:10px 14px">
-          <p>קליקר עם מתג מכני אחד. מעליו משטח בצורה שבחרתם, ועליו העיצוב בצבע אחר ובגובה המשטח (בלי בליטות). לוחצים והוא עושה "קליק".</p>
-          <p>"בצורת העיצוב" – הקליקר מקבל את הצורה של הטקסט או האייקון עצמם, עם מסגרת סביבם (למשל שם שכל הקליקר בצורתו).</p>
+          <p>קליקר עם מתג מכני אחד: כפתור בצורה שבחרתם, שיושב בתוך בסיס באותה צורה. לוחצים והוא עושה "קליק".</p>
+          <p>על הכפתור אפשר לשים אייקון מהספרייה, טקסט, אייקון עם טקסט, תמונה שלכם (הרקע מוסר אוטומטית), או קובץ SVG / לוגו – גם צבעוני, עד 3 צבעים. העיצוב מודפס בצבע אחר, בגובה הכפתור (בלי בליטות).</p>
+          <p>"צורה מותאמת אישית" – הקליקר מקבל את הצורה של הטקסט או הציור עצמם, למשל שם שכל הקליקר בצורתו.</p>
           <p>המחיר נקבע לפי הגודל ומחזיק המפתחות כלול בו. מומלץ מגיל 8 ומעלה: יש בו חלקים קטנים (סכנת חנק), ואינו מתאים לילדים מתחת לגיל 3.</p>
         </div></details>
       <p class="muted small">העיצוב נשמר כל עוד אתם גולשים באתר. <button type="button" class="linkbtn" id="reset-design">להתחיל עיצוב חדש</button></p>
@@ -66,7 +73,7 @@
 
     <div class="step" data-step="content" role="tabpanel">
       <h2>מה יופיע על הצורה?</h2>
-      <div class="opts" id="content-kind" style="grid-template-columns:repeat(auto-fill,minmax(110px,1fr))"></div>
+      <div class="opts" id="content-kind" style="grid-template-columns:repeat(auto-fill,minmax(104px,1fr))"></div>
       <div id="scale-box">{{ slider('scale', 'גודל העיצוב', 20, 150, 1, '%') }}</div>
       <div id="c-icon">
         <div class="chips cat-chips" id="icon-cats" role="group" aria-label="קטגוריות אייקונים"></div>
@@ -74,19 +81,38 @@
       </div>
       <div id="c-text" hidden>
         <div id="lines"></div>
-        <button class="opt" type="button" id="add-line">+ הוספת שורה</button>
         <h3 class="sub">גופן</h3>
         <div class="opts fonts" id="fonts"></div>
       </div>
-      <div id="c-svg" hidden>
-        <p class="muted">העלו תמונה (PNG / JPG) או קובץ SVG. הרקע מוסר אוטומטית, והציור מודפס בצבע אחד – צבע העיצוב. הכי טוב: ציור או לוגו פשוט על רקע אחיד או שקוף.</p>
-        <div class="row" style="display:flex;gap:8px;flex-wrap:wrap">
-          <label class="btn">העלאת תמונה<input id="img-file" type="file" accept="image/png,image/jpeg,image/webp" hidden></label>
-          <label class="btn">קובץ SVG<input id="svg-file" type="file" accept=".svg,image/svg+xml" hidden></label>
+      <div id="c-image" hidden>
+        <div class="hint-box">
+          <b>איזו תמונה מתאימה?</b>
+          <ul>
+            <li>קבצים: PNG, JPG או WEBP, עד 6MB.</li>
+            <li>ציור, לוגו או צללית <b>פשוטים</b>, בצבע כהה על רקע בהיר אחיד – או PNG עם רקע שקוף.</li>
+            <li>איכות: לפחות 500×500 פיקסלים, חד וברור, בלי צללים ובלי רעש.</li>
+            <li>לא מתאים: צילומי אנשים, נופים ותמונות עם הרבה פרטים קטנים.</li>
+          </ul>
+          התמונה מודפסת בצבע אחד. לפני שהיא מתקבלת אנחנו בודקים שאפשר להדפיס אותה, ואם לא – תופיע הסיבה.
+        </div>
+        <div class="row-btns">
+          <label class="btn">בחירת תמונה<input id="img-file" type="file" accept="image/png,image/jpeg,image/webp" hidden></label>
           <button class="btn" type="button" id="img-invert" hidden aria-pressed="false">הפוך צבעים</button>
         </div>
+        <p class="muted small" id="img-name"></p>
+        <img id="img-preview" alt="כך הציור יודפס" hidden class="img-preview">
+      </div>
+      <div id="c-svg" hidden>
+        <div class="hint-box">
+          <b>קובץ SVG / לוגו</b>
+          <ul>
+            <li>צורות <b>מלאות</b> (לא קווים בלבד), עד 200KB.</li>
+            <li>צבעוני? עד 3 צבעים – כל צבע מקבל את צבע הפילמנט הקרוב אליו, ואפשר לשנות במסך "צבעים". יותר מ־3 צבעים מאוחדים אוטומטית.</li>
+            <li>קווים דקים מ־0.8 מ"מ או הרבה פרטים קטנים לא יתקבלו (תופיע הסיבה).</li>
+          </ul>
+        </div>
+        <label class="btn">בחירת קובץ SVG<input id="svg-file" type="file" accept=".svg,image/svg+xml" hidden></label>
         <p class="muted small" id="svg-name"></p>
-        <img id="img-preview" alt="כך הציור יודפס" hidden style="max-width:160px;border:1px solid var(--line);border-radius:10px;background:#fff;margin-top:6px">
       </div>
       <p class="muted small" id="c-none" hidden>הקליקר יהיה בצורה שבחרתם, בצבע אחד, בלי עיצוב עליו.</p>
     </div>
@@ -98,14 +124,15 @@
         {{ slider('ox', 'הזזה ימינה / שמאלה', -20, 20, 0.5, 'מ״מ') }}
         {{ slider('oy', 'הזזה למעלה / למטה', -20, 20, 0.5, 'מ״מ') }}
       </div>
-      <p class="muted small" id="outline-note" hidden>בצורת "בצורת העיצוב" הקליקר עוטף את העיצוב, ולכן אין הזזה בתוכו.</p>
+      <p class="muted small" id="outline-note" hidden>ב"צורה מותאמת אישית" הקליקר עוטף את העיצוב, ולכן אין הזזה בתוכו.</p>
       <button class="opt" type="button" id="reset-pos">איפוס מיקום</button>
     </div>
 
     <div class="step" data-step="colors" role="tabpanel">
-      <h2>צבע הצורה</h2><div class="swatches" id="c-plate"></div>
-      <h2>צבע העיצוב</h2><div class="swatches" id="c-content"></div>
-      <h2>צבע הגוף (מתחת לצורה)</h2><div class="swatches" id="c-body"></div>
+      <h2>צבע הכפתור</h2><div class="swatches" id="c-plate"></div>
+      <div id="content-color-box"><h2>צבע העיצוב</h2><div class="swatches" id="c-content"></div></div>
+      <div id="layer-box" hidden><h2>צבעי הציור</h2><div id="layer-rows"></div></div>
+      <h2>צבע הבסיס</h2><div class="swatches" id="c-body"></div>
     </div>
 
     <div class="step" data-step="keychain" role="tabpanel">
@@ -135,7 +162,7 @@
 </div>
 <div class="pricebar"><div class="wrap">
   <div><div class="muted" style="font-size:13px">מחיר</div><div class="price" id="price" aria-live="polite">—</div></div>
-  <div class="navbtns"><button class="btn" type="button" id="back">חזרה</button>
+  <div class="navbtns"><button class="btn" type="button" id="undo" disabled title="ביטול השינוי האחרון בעיצוב">↶ ביטול</button>
   <button class="btn primary" type="button" id="next">המשך</button></div>
 </div></div>
 <script type="module" src="{{ asset('js/shape.js') }}"></script>

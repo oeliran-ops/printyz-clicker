@@ -68,6 +68,104 @@ def clean_svg(text: str) -> str:
     return text
 
 
+MAX_SVG_COLOURS = 3
+_NAMED = {"black": "#000000", "white": "#ffffff", "red": "#ff0000", "green": "#008000", "blue": "#0000ff",
+          "yellow": "#ffff00", "orange": "#ffa500", "purple": "#800080", "pink": "#ffc0cb", "gray": "#808080",
+          "grey": "#808080", "brown": "#a52a2a", "navy": "#000080", "gold": "#ffd700", "silver": "#c0c0c0"}
+_SHAPE_TAGS = {"path", "rect", "circle", "ellipse", "polygon", "polyline"}
+
+
+def _rgb(value: str):
+    import re as _re
+
+    v = (value or "").strip().lower()
+    v = _NAMED.get(v, v)
+    if _re.fullmatch(r"#[0-9a-f]{3}", v):
+        return tuple(int(c * 2, 16) for c in v[1:])
+    if _re.fullmatch(r"#[0-9a-f]{6}", v):
+        return tuple(int(v[i:i + 2], 16) for i in (1, 3, 5))
+    m = _re.fullmatch(r"rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)", v)
+    return tuple(min(255, int(x)) for x in m.groups()) if m else None
+
+
+def _fill_of(el, inherited):
+    import re as _re
+
+    fill = el.get("fill")
+    m = _re.search(r"fill\s*:\s*([^;]+)", el.get("style", ""))
+    if m:
+        fill = m.group(1)
+    if fill is None:
+        return inherited
+    return "none" if fill.strip().lower() in ("none", "transparent") else fill
+
+
+def svg_color_layers(svg: str, stock: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Split a (clean) SVG by fill colour: [(stock hex, layer SVG)] in paint order. Every colour becomes
+    the nearest filament in stock; more than MAX_SVG_COLOURS are merged into the closest of the most
+    used ones. One colour -> a single layer (the customer picks its colour as usual)."""
+    import copy
+    import xml.etree.ElementTree as ET
+
+    ET.register_namespace("", "http://www.w3.org/2000/svg")      # write plain <svg>, not <svg:svg>
+    ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
+    root = ET.fromstring(svg)
+    shapes, order = [], []                          # (element, rgb) in document (paint) order
+
+    def walk(el, fill):
+        fill = _fill_of(el, fill)
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag in ("defs", "clipPath", "mask", "style", "title", "desc", "metadata"):
+            return
+        if tag in _SHAPE_TAGS and fill != "none":
+            shapes.append((el, _rgb(fill) or (0, 0, 0)))
+        for ch in el:
+            walk(ch, fill)
+
+    walk(root, "#000000")
+    if not shapes:
+        return [("", svg)]
+    pal = [(h, _rgb(h)) for _, h in stock if _rgb(h)]
+
+    def nearest(c, choices):
+        return min(choices, key=lambda h: sum((a - b) ** 2 for a, b in zip(c, _rgb(h))))
+
+    mapped = [nearest(c, [h for h, _ in pal]) for _, c in shapes] if pal else ["#000000"] * len(shapes)
+    counts: dict[str, int] = {}
+    for h in mapped:
+        counts[h] = counts.get(h, 0) + 1
+        if h not in order:
+            order.append(h)
+    if len(order) == 1:
+        return [(order[0], svg)]
+    keep = sorted(order, key=lambda h: -counts[h])[:MAX_SVG_COLOURS]
+    mapped = [h if h in keep else nearest(_rgb(h), keep) for h in mapped]
+    order = [h for h in order if h in keep]
+    layers = []
+    for colour in order:
+        tree = copy.deepcopy(root)
+        idx = [0]
+
+        def prune(el, fill):
+            fill = _fill_of(el, fill)
+            for ch in list(el):
+                tag = ch.tag.rsplit("}", 1)[-1]
+                f = _fill_of(ch, fill)
+                if tag in _SHAPE_TAGS and f != "none":
+                    i = idx[0]
+                    idx[0] += 1
+                    if mapped[i] != colour:
+                        el.remove(ch)
+                        continue
+                elif tag in ("defs", "clipPath", "mask", "style", "title", "desc", "metadata"):
+                    continue
+                prune(ch, fill)
+
+        prune(tree, _fill_of(tree, "#000000"))
+        layers.append((colour, ET.tostring(tree, encoding="unicode")))
+    return layers
+
+
 def library_icons(lib: list[dict]) -> dict[str, dict]:
     """Owner-uploaded icons: {"custom:<id>": {name, category, svg}}."""
     return {f"custom:{i['id']}": i for i in lib or [] if i.get("id") and i.get("svg")}
@@ -117,6 +215,16 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
             svg = clean_svg(data.get("svg", ""))
         except ValueError as e:
             errors.append(str(e))
+    if svg:
+        try:
+            layers = svg_color_layers(svg, [(c.name, c.hex) for c in policy.stock_colors()])
+        except Exception:  # noqa: BLE001 - unparsable: the importer reports it
+            layers = [("", svg)]
+        if len(layers) > 1:
+            wanted = data.get("layer_colors") or []
+            spec.svg_layers = [t for _, t in layers]                  # texts here; files in _build
+            spec.layer_colors = [wanted[i] if i < len(wanted) and policy.color_allowed(str(wanted[i])) else h
+                                 for i, (h, _) in enumerate(layers)]
     if spec.content == "text" or spec.with_text:
         lines = [ln.strip()[:20] for ln in str(data.get("text", "")).splitlines() if ln.strip()][:3]
         spec.text = "\n".join(lines)
@@ -130,7 +238,8 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
         spec.shape = "circle"
     from printyz_clicker.geometry.shape_clicker import effective_size
 
-    spec.size = effective_size(spec)          # each shape has a minimum size that holds the switch
+    if not svg:                               # with a drawing, _build sets it once the files exist
+        spec.size = effective_size(spec)      # each shape has a minimum size that holds the switch
     cols = data.get("colors") or {}
     pick = lambda k, d: cols.get(k) if policy.color_allowed(cols.get(k, "")) else d  # noqa: E731
     spec.plate_color = pick("plate", policy.default_cap)
@@ -145,15 +254,26 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
 def _build(spec, svg: str, switches: bool = False):
     from printyz_clicker.geometry.shape_clicker import build_shape_clicker
 
+    from printyz_clicker.geometry.shape_clicker import effective_size
+
     if svg:
         with tempfile.TemporaryDirectory() as td:
             f = Path(td) / "content.svg"
             f.write_text(svg, encoding="utf-8")
             spec.svg_path = str(f)
+            texts, spec.svg_layers = list(spec.svg_layers), []
+            for i, t in enumerate(texts):
+                lf = Path(td) / f"layer{i}.svg"
+                lf.write_text(t, encoding="utf-8")
+                spec.svg_layers.append(str(lf))
             try:
+                spec.size = effective_size(spec)
                 return build_shape_clicker(spec, fonts(), switches=switches)
             except Exception as e:  # noqa: BLE001 - SvgImportError and OCC failures on odd files
                 return _Failed(str(e).split(" / ")[0])
+            finally:
+                spec.svg_layers = texts
+    spec.size = effective_size(spec)
     return build_shape_clicker(spec, fonts(), switches=switches)
 
 
@@ -167,11 +287,14 @@ def preview(data: dict, policy_d: dict, pricing_d: dict, lib: list[dict]) -> dic
 
     policy = CustomerPolicy.from_dict(policy_d)
     spec, svg, errors = sanitize(data, policy, lib)
-    total, lines = shape_price(spec.size, pricing_d)
-    out = {"errors": errors, "warnings": [], "price": total, "price_lines": lines, "parts": [], "size": spec.size}
+    out = {"errors": errors, "warnings": [], "price": 0, "price_lines": [], "parts": [], "size": spec.size,
+           "layer_colors": list(spec.layer_colors)}
     if errors:
+        out["price"], out["price_lines"] = shape_price(spec.size, pricing_d)
         return out
     res = _build(spec, svg, switches=bool(data.get("show_switch")))
+    out["size"] = spec.size
+    out["price"], out["price_lines"] = shape_price(spec.size, pricing_d)
     if res.errors or not res.parts:
         out["errors"] = [e.split(" / ")[0] for e in res.errors] or ["לא ניתן לבנות את הקליקר."]
         return out
@@ -186,14 +309,15 @@ def project_dict(spec, svg: str) -> dict:
     """What an order stores to rebuild the exact clicker later (Bambu export, admin)."""
     d = {k: getattr(spec, k) for k in ("shape", "size", "content", "with_text", "icon", "text", "scale_pct",
                                        "offset_x", "offset_y", "rotation", "plate_color", "content_color",
-                                       "body_color", "keychain", "keychain_side", "font_id")}
-    return {"product": "shape", "spec": d, "font": spec.font_id, "svg": svg}
+                                       "body_color", "keychain", "keychain_side", "font_id", "layer_colors")}
+    return {"product": "shape", "spec": d, "font": spec.font_id, "svg": svg, "svg_layers": list(spec.svg_layers)}
 
 
 def spec_from_project(project_d: dict):
     from printyz_clicker.geometry.shape_clicker import ShapeSpec
 
     spec = ShapeSpec(**project_d["spec"])
+    spec.svg_layers = list(project_d.get("svg_layers") or [])     # colour layers exactly as ordered
     if project_d.get("font"):
         f = fonts().fonts.get(project_d["font"])
         spec.font_path = str(f.path) if f else ""
@@ -346,7 +470,58 @@ def image_to_svg(data: bytes, invert: bool = False) -> dict:
     w = z.shape[1]
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">'
            f'<path fill="#000" fill-rule="evenodd" d="{" ".join(d)}"/></svg>')
+    check_drawing(svg)
     prev = Image.fromarray((mask * 255).astype(np.uint8))
     buf = io.BytesIO()
     ImageOps.invert(prev.convert("L")).save(buf, "PNG")
     return {"svg": svg, "preview": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()}
+
+
+CHECK_SIZE = 30.0          # mm: the drawing is checked at a typical printed size
+MAX_PIECES = 40
+MIN_LINE = 0.8             # mm: thinner lines do not print reliably as a flush inlay
+
+
+def check_drawing(svg: str) -> dict:
+    """Raise ValueError (with the reason, in Hebrew) if a drawing will not print well; else a summary.
+    Used for uploaded pictures and SVG files BEFORE they are accepted."""
+    from printyz_clicker.geometry.symbols import svg_sketch
+
+    with tempfile.TemporaryDirectory() as td:
+        f = Path(td) / "d.svg"
+        f.write_text(svg, encoding="utf-8")
+        try:
+            sk, _ = svg_sketch(str(f))
+        except Exception as e:  # noqa: BLE001
+            raise ValueError("לא הצלחנו לקרוא את הציור: " + str(e).split(" / ")[0]) from e
+    k = CHECK_SIZE / 10.0                                     # svg_sketch normalises to a 10-unit box
+    faces = [x for x in sk.faces() if x.is_valid]
+    if len(faces) != len(sk.faces()):
+        raise ValueError("הציור מכיל צורות פגומות שלא ניתן להדפיס. נסו קובץ אחר.")
+    if len(faces) > MAX_PIECES:
+        raise ValueError(f"בציור יש {len(faces)} חלקים נפרדים – יותר מדי להדפסה (עד {MAX_PIECES}). "
+                         "נסו ציור פשוט יותר או עם פחות פרטים.")
+    tiny = [x for x in faces if x.area * k * k < 1.0]
+    if len(tiny) > 5:
+        raise ValueError(f"בציור יש {len(tiny)} נקודות קטנות מאוד שלא יודפסו. נסו תמונה נקייה יותר "
+                         "(רקע אחיד, בלי רעש) או ציור פשוט יותר.")
+    widths = []
+    for x in faces:
+        per = sum(e.length for e in x.edges())
+        if per > 0 and x.area * k * k >= 1.0:
+            widths.append(2 * x.area / per * k)
+    thin = min(widths) if widths else 0.0
+    if thin < MIN_LINE:
+        raise ValueError(f"יש בציור קווים דקים מדי ({thin:.1f} מ\"מ בגודל הדפסה רגיל; צריך לפחות {MIN_LINE} מ\"מ). "
+                         "נסו ציור עם קווים עבים יותר, או הגדילו את העיצוב.")
+    return {"pieces": len(faces), "thinnest": round(thin, 2)}
+
+
+def check_svg_upload(svg: str, stock: list[tuple[str, str]]) -> dict:
+    """An uploaded SVG: clean, printable, and its colours mapped to filaments (max MAX_SVG_COLOURS)."""
+    svg = clean_svg(svg)
+    check_drawing(svg)
+    layers = svg_color_layers(svg, stock)
+    for _, t in layers if len(layers) > 1 else []:
+        check_drawing(t)
+    return {"svg": svg, "colors": [h for h, _ in layers] if len(layers) > 1 else []}

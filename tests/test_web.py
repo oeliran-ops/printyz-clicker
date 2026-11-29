@@ -26,6 +26,15 @@ CUSTOMER = {"name": "בדיקה", "email": "test@example.com", "phone": "050-123
             "marketing": True, "terms": True}
 
 
+_n = [0]
+
+
+def new_customer() -> dict:
+    """The test customer; each call is a separate order (identical orders within 2 minutes are one order)."""
+    _n[0] += 1
+    return CUSTOMER | {"notes": f"test {_n[0]}"}
+
+
 @pytest.fixture(scope="module")
 def client(tmp_path_factory):
     d = tmp_path_factory.mktemp("site")
@@ -88,7 +97,7 @@ def test_order_requires_contact_and_terms(client):
 
 def test_full_order_flow(client):
     notify.OUTBOX.clear()
-    r = client.post("/api/orders", json={"design": DESIGN, "customer": CUSTOMER})
+    r = client.post("/api/orders", json={"design": DESIGN, "customer": new_customer()})
     assert r.status_code == 200, r.text
     track = r.json()["track_url"]
     oid = client.app.state.db.order_by_token(r.json()["track_url"].rsplit("/", 1)[1])["id"]
@@ -207,7 +216,7 @@ def test_admin_test_email_reports_errors(client, monkeypatch):
 
 
 def test_admin_downloads_bambu_project(client):
-    r = client.post("/api/orders", json={"design": DESIGN, "customer": CUSTOMER})
+    r = client.post("/api/orders", json={"design": DESIGN, "customer": new_customer()})
     oid = client.app.state.db.order_by_token(r.json()["track_url"].rsplit("/", 1)[1])["id"]
     login(client)
     f = client.get(f"/admin/orders/{oid}/bambu.3mf")
@@ -248,7 +257,7 @@ def test_email_message_has_inline_picture_and_attachments(monkeypatch):
 
 def test_customer_never_sees_the_internal_order_count(client):
     notify.OUTBOX.clear()
-    r = client.post("/api/orders", json={"design": DESIGN, "customer": CUSTOMER})
+    r = client.post("/api/orders", json={"design": DESIGN, "customer": new_customer()})
     assert "id" not in r.json() and r.json()["ref"].startswith("PZ-")
     o = client.app.state.db.order_by_token(r.json()["track_url"].rsplit("/", 1)[1])
     page = client.get(r.json()["track_url"]).text
@@ -260,7 +269,7 @@ def test_customer_never_sees_the_internal_order_count(client):
 def test_admin_deletes_orders_and_renumbers(client):
     db = client.app.state.db
     tok = lambda r: r.json()["track_url"].rsplit("/", 1)[1]           # noqa: E731
-    made = [db.order_by_token(tok(client.post("/api/orders", json={"design": DESIGN, "customer": CUSTOMER})))
+    made = [db.order_by_token(tok(client.post("/api/orders", json={"design": DESIGN, "customer": new_customer()})))
             for _ in range(3)]
     before = {o["id"]: o["num"] for o in db.orders()}
     csrf, _ = login(client)
@@ -347,7 +356,7 @@ def test_bit_payment_details_reach_the_customer(client):
     data = {"csrf": csrf, "max_keys": "10", "keychain": "on", "symbols_allowed": "on", "color_name": names,
             "color_hex": hexes, "color_stock": [str(i) for i in range(len(names))], "pay_bit_phone": "050-1112223"}
     client.post("/admin/settings", data=data)
-    r = client.post("/api/orders", json={"design": DESIGN, "customer": CUSTOMER})
+    r = client.post("/api/orders", json={"design": DESIGN, "customer": new_customer()})
     o = client.app.state.db.order_by_token(r.json()["track_url"].rsplit("/", 1)[1])
     notify.OUTBOX.clear()
     client.post(f"/admin/orders/{o['id']}", data={"action": "approve", "csrf": csrf})
@@ -433,7 +442,7 @@ def test_shape_preview_text_and_svg(client):
 
 def test_shape_order_flow(client):
     notify.OUTBOX.clear()
-    r = client.post("/api/orders", json={"product": "shape", "design": SHAPE | {"size": 60}, "customer": CUSTOMER})
+    r = client.post("/api/orders", json={"product": "shape", "design": SHAPE | {"size": 60}, "customer": new_customer()})
     assert r.status_code == 200, r.text
     o = client.app.state.db.order_by_token(r.json()["track_url"].rsplit("/", 1)[1])
     assert o["price"] == 25 and o["summary"]["product"] == "shape" and o["project"]["product"] == "shape"
@@ -506,3 +515,41 @@ def test_button_top_is_thick_enough_for_an_inlay():
     from printyz_clicker.config.mechanical import SHAPE_CLICKER
 
     assert SHAPE_CLICKER.top >= 2.3 and SHAPE_CLICKER.shell == 1.4
+
+
+COLOURFUL = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><g fill="#d11"><circle cx="50" cy="50" r="45"/></g>'
+             '<rect x="20" y="40" width="60" height="20" style="fill:#fafafa"/><circle cx="50" cy="50" r="8" fill="#1060c0"/>'
+             '<circle cx="85" cy="85" r="6" fill="#0a8a0a"/></svg>')
+
+
+def test_colourful_svg_is_checked_and_printed_in_up_to_three_colours(client):
+    r = client.post("/api/shape/svg", json={"svg": COLOURFUL})
+    assert r.status_code == 200, r.text
+    cols = r.json()["colors"]
+    assert 2 <= len(cols) <= 3                                        # 4 colours merged into at most 3
+    p = client.post("/api/shape/preview", json=SHAPE | {"content": "svg", "svg": COLOURFUL, "layer_colors": cols}).json()
+    assert p["errors"] == []
+    legends = [x for x in p["parts"] if x["role"] == "legend"]
+    assert len(legends) == len(cols) and {x["color"] for x in legends} == set(cols)
+    thin = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="0" y="0" width="100" height="0.5"/><rect x="0" y="20" width="100" height="20"/></svg>'
+    bad = client.post("/api/shape/svg", json={"svg": thin})
+    assert bad.status_code == 400 and "דקים" in bad.json()["detail"]   # refused, with the reason
+
+
+def test_same_order_twice_is_one_order(client):
+    before = len(client.app.state.db.orders())
+    body = {"product": "shape", "design": SHAPE | {"size": 52}, "customer": CUSTOMER | {"email": "twice@example.com"}}
+    a = client.post("/api/orders", json=body).json()
+    b = client.post("/api/orders", json=body).json()
+    assert a["ref"] == b["ref"]
+    assert len(client.app.state.db.orders()) == before + 1
+
+
+def test_custom_shape_never_lets_the_design_out():
+    from printyz_clicker.geometry.shape_clicker import ShapeSpec, build_shape_clicker
+    from printyz_web import engine
+
+    res = build_shape_clicker(ShapeSpec(shape="outline", size=43, content="icon", icon="star", keychain=False), engine.fonts())
+    cap = next(p for p in res.parts if p.role == "cap").solid.bounding_box()
+    leg = next(p for p in res.parts if p.role == "legend").solid.bounding_box()
+    assert leg.min.X > cap.min.X and leg.max.X < cap.max.X and leg.min.Y > cap.min.Y and leg.max.Y < cap.max.Y

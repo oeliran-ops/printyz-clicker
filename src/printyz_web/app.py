@@ -270,10 +270,22 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
 
+    @app.post("/api/shape/svg")
+    async def api_shape_svg(request: Request):
+        """An uploaded SVG is checked (safe, printable, colours) before the page accepts it."""
+        body = await request.json()
+        stock = [(c.name, c.hex) for c in policy().stock_colors()]
+        try:
+            return await in_pool(shape.check_svg_upload, str(body.get("svg", "")), stock)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
     @app.post("/api/shape/preview")
     async def api_shape_preview(request: Request):
         data = await request.json()
         return JSONResponse(await in_pool(shape.preview, data, db.get("policy"), pricing(), icon_library()))
+
+    recent_orders: dict[str, tuple[float, dict]] = {}
 
     @app.post("/api/orders")
     async def api_order(request: Request, background: BackgroundTasks):
@@ -285,6 +297,17 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         if not c.get("terms"):
             raise HTTPException(400, "יש לאשר את תנאי השימוש.")
         customer = {"name": name, "email": email, "contact": phone, "notes": str(c.get("notes", ""))[:1000]}
+        # the same order sent twice (double click, two buttons, a slow network retry) is one order
+        import hashlib
+        import json as _json
+
+        dedupe = hashlib.sha256(_json.dumps([email.lower(), name, phone, customer["notes"], body.get("product"),
+                                             body.get("design")], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        now = time.time()
+        for k in [k for k, (t, _) in recent_orders.items() if now - t > 120]:
+            recent_orders.pop(k, None)
+        if dedupe in recent_orders and db.order_by_token(recent_orders[dedupe][1]["track_url"].rsplit("/", 1)[1]):
+            return recent_orders[dedupe][1]
         tmp = s.data_dir / "orders" / f"tmp-{secrets.token_hex(8)}.printyz-order"
         if body.get("product") == "shape":
             res = await in_pool(shape.make_order_file, body.get("design") or {}, db.get("policy"), pricing(),
@@ -303,7 +326,9 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         admin_url = f"{s.base_url}/admin/orders/{o['id']}"
         notify.whatsapp_owner(s, f"🛎 הזמנה חדשה #{o['num']} מ־{name}: {order_label(o)} ₪{o['price']:g}\n{admin_url}")
         background.add_task(order_emails, o, c.get("marketing"))      # after the reply: the customer never waits
-        return {"ref": o["ref"], "track_url": f"/order/{o['token']}"}
+        reply = {"ref": o["ref"], "track_url": f"/order/{o['token']}"}
+        recent_orders[dedupe] = (now, reply)
+        return reply
 
     def bambu_name(o: dict) -> str:
         t = "".join(ch for ch in o["summary"].get("text", "") if ch.isalnum())[:20] or "clicker"

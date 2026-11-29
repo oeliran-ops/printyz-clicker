@@ -170,3 +170,13 @@ label.field .slider-row .unit{display:inline;font-weight:400;margin:0;color:var(
 .bands button{display:flex;justify-content:space-between;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#fff;font:inherit;cursor:pointer;width:100%}
 .bands button[aria-pressed=true]{border:2px solid var(--accent);background:#FFF8EE;font-weight:700}
 .shape-hint{font-size:13px;color:var(--muted);margin:4px 0 10px}
+.hint-box{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 14px;font-size:14px;margin:8px 0}
+.hint-box ul{margin:6px 0;padding-inline-start:18px}
+.row-btns{display:flex;gap:8px;flex-wrap:wrap}
+.img-preview{max-width:160px;border:1px solid var(--line);border-radius:10px;background:#fff;margin-top:6px;display:block}
+.img-preview[hidden]{display:none}
+select.select{width:100%;padding:10px;border:1px solid var(--line);border-radius:10px;font:inherit;background:#fff}
+.layer-row{display:grid;gap:4px;margin-bottom:10px}
+.layer-row .lbl{display:flex;align-items:center;gap:8px;font-weight:600}
+.layer-row .lbl img{width:20px;height:20px}
+#undo:disabled{opacity:.45;cursor:default}

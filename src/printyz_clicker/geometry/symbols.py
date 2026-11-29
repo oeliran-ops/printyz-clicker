@@ -325,9 +325,10 @@ MAX_SVG_LOOPS = 400
 MAX_SVG_POINTS = 600
 
 
-def svg_sketch(path: str) -> tuple[Sketch, list[str]]:
+def svg_sketch(path: str, normalise: bool = True) -> tuple[Sketch, list[str]]:
     """Import filled shapes from an SVG file. Returns (sketch, warnings). Raises SvgImportError
-    for files that cannot become printable geometry (spec 20)."""
+    for files that cannot become printable geometry (spec 20). normalise=False keeps the SVG's own
+    coordinates (y flipped), so several files of one drawing (colour layers) stay aligned."""
     from matplotlib.path import Path as MPath
     from svgpathtools import svg2paths2
 
@@ -372,6 +373,8 @@ def svg_sketch(path: str) -> tuple[Sketch, list[str]]:
     sk = Sketch(sk.clean().faces())
     if not sk.faces():
         raise SvgImportError("הצורות בקובץ מבטלות זו את זו. / shapes cancel out.")
+    if not normalise:
+        return sk, warnings
     bb = sk.bounding_box()
     s = 10.0 / max(bb.size.X, bb.size.Y)           # normalise into the 10-unit box
     sk = Sketch(sk.scale(s).faces())
