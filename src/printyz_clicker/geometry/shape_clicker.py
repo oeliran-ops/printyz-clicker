@@ -226,26 +226,46 @@ def outline_shape(spec: ShapeSpec, size: float) -> tuple[Sketch, list[str]]:
     sk = Sketch(base.scale(inner / max(bb.size.X, bb.size.Y)).faces())
     bb = sk.bounding_box()
     sk = Pos(-bb.center().X, -bb.center().Y) * (Rot(0, 0, max(-180.0, min(180.0, spec.rotation))) * sk)
-    grown = safe_offset(Sketch(sk.faces()), OUTLINE_BORDER)
-    if grown is None:                                  # e.g. text: grow each glyph's outer contour, then union
-        parts = []
-        for f in sk.faces():
-            g = safe_offset(Sketch() + Face(f.outer_wire()), OUTLINE_BORDER)
-            if g is None:                              # last resort for this glyph: its rounded bounding box
-                fb = f.bounding_box()
-                g = Pos(fb.center().X, fb.center().Y) * RectangleRounded(
-                    fb.size.X + 2 * OUTLINE_BORDER, fb.size.Y + 2 * OUTLINE_BORDER, OUTLINE_BORDER)
-            parts.append(g)
-        if parts:
-            grown = Sketch()
-            for g in parts:
-                grown = grown + g
-    if grown is None:
+    # 2-D growth with Clipper (manifold3d): always terminates, unlike OCC offsets on complex glyphs
+    plate = _grow_outline(sk, OUTLINE_BORDER, SOCKET_CLEAR_R + 1.0, closing=2.0)
+    if plate is None:
         return Sketch() + Circle(size / 2), warnings + ["לא ניתן לבנות מתאר — הוצג עיגול. / outline failed: circle used."]
-    plate = grown + Circle(SOCKET_CLEAR_R + 1.0)
-    closed = safe_offset(plate, 2.0)                                   # closing: bridge gaps between
-    smooth = safe_offset(closed, -2.0) if closed is not None else None # letters / lines, round inner corners
-    return Sketch((smooth or plate).clean().faces()), warnings
+    return plate, warnings
+
+
+def _grow_outline(sk: Sketch, border: float, disc_r: float, closing: float) -> Sketch | None:
+    """Outer contours of `sk`, grown by `border`, plus a centre disc; then a morphological closing that
+    bridges gaps between letters / lines and rounds inner corners. Holes are filled (it is a plate)."""
+    import manifold3d as m
+    import numpy as np
+
+    from .symbols import _sample_wire
+
+    loops = []
+    for f in sk.faces():                        # every contour counter-clockwise, so NonZero = union
+        lp = _sample_wire(f.outer_wire(), 0.2)
+        x, y = lp[:, 0], lp[:, 1]
+        loops.append(lp if (x * np.roll(y, -1) - np.roll(x, -1) * y).sum() > 0 else lp[::-1])
+    if not loops:
+        return None
+    xs = m.CrossSection([lp.tolist() for lp in loops], m.FillRule.NonZero)
+    xs = xs + m.CrossSection.circle(disc_r, 64)
+    xs = xs.offset(border + closing, m.JoinType.Round, circular_segments=72)
+    xs = xs.offset(-closing, m.JoinType.Round, circular_segments=72).simplify(0.01)
+    out = Sketch()
+    holes = []
+    for poly in xs.to_polygons():
+        pts = [(float(x), float(y)) for x, y in poly]
+        if len(pts) < 3:
+            continue
+        area = 0.5 * sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1]))
+        if area > 0:
+            out += _poly(*pts)
+        else:
+            holes.append(pts)
+    for h in holes:
+        out -= _poly(*h)
+    return Sketch(out.faces()) if out.faces() else None
 
 
 def shape_cap(spec: ShapeSpec, style=None):
