@@ -1,0 +1,322 @@
+"""Shape clicker: one switch under a shaped top plate (20-70 mm) carrying an icon, SVG or text.
+
+The body is the regular, print-tested one-key body (same switch pocket, clip notches and keychain
+loop), built by build_project. Only the cap changes: a flat plate in the chosen shape with the same
+MX cross socket underneath. The plate's underside sits where a regular keycap's skirt sits, so at
+bottom-out the plate rests on the switch housing exactly like a regular cap.
+
+Local cap frame (same convention as keycaps, so print_layout flips it face-down correctly):
+plate underside at z = style.height - PLATE_T, top face at z = style.height.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+
+from build123d import (
+    Face,
+    Align, Box, Circle, Ellipse, Pos, Rectangle, RectangleRounded, RegularPolygon, Rot, Sketch, Text, extrude,
+)
+
+from ..config.mechanical import KEYCAP_STYLES
+from ..model.project import Project
+from .lettering import merged_outline, min_detail_mm, safe_offset
+from .symbols import _poly, _star_pts, heart, symbol_sketch
+
+PLATE_T = 5.0            # plate thickness (mm)
+INLAY_DEPTH = 0.6        # flush colour inlay depth, same as letters
+EDGE_MARGIN = 1.2        # content keeps this far from the plate edge
+MIN_SIZE, MAX_SIZE = 20.0, 70.0
+SOCKET_CLEAR_R = 4.2     # solid plate needed around the stem socket (mm)
+
+
+# --- shape library: (Hebrew name, builder) -> Sketch roughly in a 10-unit box ------------------
+def _star_round():
+    sk = _poly(*_star_pts(5, 5.4, 2.75))
+    r = safe_offset(sk, -0.55)
+    r = safe_offset(r, 0.55) if r is not None else None
+    return r or sk
+
+
+def _shield():
+    return _poly((-4.6, 5.0), (4.6, 5.0), (4.6, 0.8), (3.9, -1.9), (2.2, -4.0), (0, -5.0), (-2.2, -4.0),
+                 (-3.9, -1.9), (-4.6, 0.8))
+
+
+def _tag():
+    return Sketch() + Pos(-1.4, 0) * RectangleRounded(7.2, 6.0, 0.9) + _poly((1.9, 3.0), (5.0, 0), (1.9, -3.0))
+
+
+def _arch():
+    return Sketch() + Pos(0, -1.6) * Rectangle(7.6, 6.8) + Pos(0, 1.8) * Circle(3.8)
+
+
+def _magen_david_solid():
+    return Sketch() + _poly(*[(5.4 * math.cos(math.radians(90 + k * 120)), 5.4 * math.sin(math.radians(90 + k * 120)))
+                              for k in range(3)]) + _poly(*[(5.4 * math.cos(math.radians(-90 + k * 120)),
+                                                             5.4 * math.sin(math.radians(-90 + k * 120))) for k in range(3)])
+
+
+def _apple():
+    return (Sketch() + Pos(-1.45, -0.3) * Circle(3.4) + Pos(1.45, -0.3) * Circle(3.4) + Pos(0, -1.4) * Ellipse(3.7, 3.4)
+            + Pos(1.6, 3.6) * Rot(0, 0, 30) * Ellipse(1.7, 0.9))
+
+
+def _dreidel():
+    return (Sketch() + Pos(0, -0.2) * RectangleRounded(7.0, 6.4, 1.0) + Pos(0, 3.8) * RectangleRounded(1.8, 2.6, 0.6)
+            + _poly((-2.8, -3.2), (2.8, -3.2), (0, -5.6)))
+
+
+SHAPES: dict[str, tuple[str, str, object]] = {
+    # id: (Hebrew name, category, builder)
+    "circle": ("עיגול", "basic", lambda: Sketch() + Circle(5)),
+    "square": ("ריבוע", "basic", lambda: Sketch() + RectangleRounded(10, 10, 1.4)),
+    "squircle": ("ריבוע מעוגל", "basic", lambda: Sketch() + RectangleRounded(10, 10, 3.3)),
+    "rect": ("מלבן", "basic", lambda: Sketch() + RectangleRounded(10, 6.4, 1.4)),
+    "pill": ("קפסולה", "basic", lambda: Sketch() + RectangleRounded(10, 5.0, 2.49)),
+    "hexagon": ("משושה", "basic", lambda: Sketch() + RegularPolygon(5.4, 6)),
+    "star": ("כוכב", "basic", _star_round),
+    "heart": ("לב", "basic", heart),
+    "egg": ("ביצה", "basic", lambda: Sketch() + Ellipse(4.0, 5.0)),
+    "plus": ("פלוס", "basic", lambda: Sketch() + RectangleRounded(10, 4.4, 0.8) + RectangleRounded(4.4, 10, 0.8)),
+    "shield": ("מגן", "basic", _shield),
+    "tag": ("תגית", "basic", _tag),
+    "arch": ("קשת", "basic", _arch),
+    "magen_david": ("מגן דוד", "holidays", _magen_david_solid),
+    "apple": ("תפוח", "holidays", _apple),
+    "dreidel": ("סביבון", "holidays", _dreidel),
+}
+SHAPE_CATEGORIES = {"basic": "צורות", "holidays": "חגים"}
+OUTLINE = ("מתאר העיצוב", "basic")              # "outline": the plate follows the icon / text
+
+
+def shape_outline(shape_id: str, size: float) -> Sketch:
+    """The shape scaled so its longest side is `size` mm, centred on its bounding box."""
+    if shape_id not in SHAPES:
+        raise KeyError(f"unknown shape {shape_id!r}")
+    sk = SHAPES[shape_id][2]()
+    if not isinstance(sk, Sketch):
+        sk = Sketch(sk.faces())
+    bb = sk.bounding_box()
+    s = size / max(bb.size.X, bb.size.Y)
+    sk = Sketch(sk.scale(s).faces())
+    bb = sk.bounding_box()
+    return Sketch((Pos(-bb.center().X, -bb.center().Y) * sk).clean().faces())
+
+
+# --- spec ----------------------------------------------------------------------------------------
+@dataclass
+class ShapeSpec:
+    shape: str = "circle"
+    size: float = 35.0                   # longest side of the shape, mm
+    content: str = "icon"                # icon | svg | text | none
+    icon: str = "star"                   # symbol id (content == "icon")
+    svg_path: str = ""                   # file path (content == "svg")
+    text: str = ""                       # content == "text"
+    font_path: str = ""
+    scale_pct: float = 70.0              # content size relative to the shape
+    offset_x: float = 0.0                # mm, + = right
+    offset_y: float = 0.0                # mm, + = up
+    rotation: float = 0.0                # degrees, -180..180
+    plate_color: str = "#2B2B2B"
+    content_color: str = "#FFD400"
+    body_color: str = "#F2F2F2"
+    keychain: bool = True
+    keychain_side: str = "top"
+    warnings: list[str] = field(default_factory=list)
+
+
+def _visual_order(text: str) -> str:
+    """Minimal bidi for one line: Hebrew runs are reversed and the run order flips, digits/Latin keep
+    their own order (the font engine draws characters left to right)."""
+    if not re.search(r"[֐-׿]", text):
+        return text
+    runs = re.findall(r"[֐-׿\s]+|[^֐-׿\s]+", text)
+    out = []
+    for r in reversed(runs):
+        out.append(r[::-1] if re.search(r"[֐-׿]", r) else r)
+    return "".join(out)
+
+
+def content_sketch(spec: ShapeSpec) -> tuple[Sketch | None, list[str]]:
+    """The content in a normalised ~10-unit box, or None."""
+    warnings: list[str] = []
+    if spec.content == "icon" and spec.icon:
+        return symbol_sketch(spec.icon), warnings
+    if spec.content == "svg" and spec.svg_path:
+        from .symbols import svg_sketch
+
+        sk, w = svg_sketch(spec.svg_path)
+        return sk, w
+    if spec.content == "text" and spec.text.strip():
+        lines = [ln.strip() for ln in spec.text.strip().splitlines() if ln.strip()][:3]
+        sk = Sketch()
+        for i, ln in enumerate(lines):                  # lines stacked top to bottom, each centred
+            one = merged_outline(Text(_visual_order(ln), font_size=10.0, font_path=spec.font_path or None,
+                                      align=(Align.CENTER, Align.CENTER)))
+            if one is not None:
+                sk += Pos(0, (len(lines) - 1) / 2 * 12.5 - i * 12.5) * one
+        return (Sketch(sk.faces()) if sk.faces() else None), warnings
+    return None, warnings
+
+
+def place_content(spec: ShapeSpec, outline: Sketch) -> tuple[Sketch | None, list[str]]:
+    """Scale, rotate and move the content, then keep it inside the plate (with EDGE_MARGIN)."""
+    base, warnings = content_sketch(spec)
+    if base is None:
+        return None, warnings
+    bb = base.bounding_box()
+    obb = outline.bounding_box()
+    # text is fitted to a wide box, icons to a square one
+    if spec.shape == "outline":                               # plate was grown around the content
+        box_w = box_h = max(obb.size.X, obb.size.Y) - 2 * OUTLINE_BORDER
+    elif spec.content == "text":
+        box_w, box_h = obb.size.X * 0.78, obb.size.Y * 0.5
+    else:
+        box_w = box_h = min(obb.size.X, obb.size.Y) * 0.72
+    pct = min(max(spec.scale_pct, 20.0), 100.0) / 100.0
+    if spec.shape == "outline":
+        pct = 1.0
+    s = min(box_w / bb.size.X, box_h / bb.size.Y) * pct
+    if spec.shape == "outline":                               # exactly the scale outline_shape used
+        s = (max(MIN_SIZE, min(MAX_SIZE, spec.size)) - 2 * OUTLINE_BORDER) / max(bb.size.X, bb.size.Y)
+    sk = Sketch(base.scale(s).faces())
+    bb = sk.bounding_box()
+    sk = Pos(-bb.center().X, -bb.center().Y) * sk
+    rot = max(-180.0, min(180.0, spec.rotation))
+    lim = max(obb.size.X, obb.size.Y) / 2
+    ox, oy = max(-lim, min(lim, spec.offset_x)), max(-lim, min(lim, spec.offset_y))
+    if spec.shape == "outline":
+        ox = oy = 0.0                                           # the plate follows the content
+    sk = Pos(ox, oy) * (Rot(0, 0, rot) * sk)
+    if not isinstance(sk, Sketch):
+        sk = Sketch(sk.faces())
+    if spec.shape == "outline":                               # the plate was grown around it: nothing to clip
+        return sk, warnings
+    inside = safe_offset(outline, -EDGE_MARGIN)
+    if inside is None:
+        return None, warnings + ["הצורה קטנה מדי לתוכן. / shape too small for content."]
+    area0 = sum(f.area for f in sk.faces())
+    clipped = Sketch((sk & inside).faces()) if sk.faces() else sk
+    area1 = sum(f.area for f in clipped.faces())
+    if area1 < 0.5:
+        return None, warnings + ["העיצוב יצא מחוץ לצורה. / content is outside the shape."]
+    if area1 < area0 * 0.99:
+        warnings.append("חלק מהעיצוב נחתך בקצה הצורה — הקטינו או הזיזו אותו. / part of the content was cut at the edge.")
+    detail = min_detail_mm(clipped)
+    if detail < 0.8:
+        warnings.append(f"פרט דק ({detail:.2f} מ\"מ) — ייתכן שלא יודפס היטב; הגדילו את התוכן. / thin detail {detail:.2f} mm.")
+    return clipped, warnings
+
+
+OUTLINE_BORDER = 3.0     # plate border around the content for the "outline" shape (mm)
+
+
+def outline_shape(spec: ShapeSpec, size: float) -> tuple[Sketch, list[str]]:
+    """Plate that follows the content's contour (plus a disc under the switch), `size` mm overall."""
+    base, warnings = content_sketch(spec)
+    if base is None:
+        return Sketch() + Circle(size / 2), warnings + ["אין תוכן לצורת המתאר — הוצג עיגול. / no content: circle used."]
+    bb = base.bounding_box()
+    inner = size - 2 * OUTLINE_BORDER
+    sk = Sketch(base.scale(inner / max(bb.size.X, bb.size.Y)).faces())
+    bb = sk.bounding_box()
+    sk = Pos(-bb.center().X, -bb.center().Y) * (Rot(0, 0, max(-180.0, min(180.0, spec.rotation))) * sk)
+    grown = safe_offset(Sketch(sk.faces()), OUTLINE_BORDER)
+    if grown is None:                                  # e.g. text: grow each glyph's outer contour, then union
+        parts = []
+        for f in sk.faces():
+            g = safe_offset(Sketch() + Face(f.outer_wire()), OUTLINE_BORDER)
+            if g is None:                              # last resort for this glyph: its rounded bounding box
+                fb = f.bounding_box()
+                g = Pos(fb.center().X, fb.center().Y) * RectangleRounded(
+                    fb.size.X + 2 * OUTLINE_BORDER, fb.size.Y + 2 * OUTLINE_BORDER, OUTLINE_BORDER)
+            parts.append(g)
+        if parts:
+            grown = Sketch()
+            for g in parts:
+                grown = grown + g
+    if grown is None:
+        return Sketch() + Circle(size / 2), warnings + ["לא ניתן לבנות מתאר — הוצג עיגול. / outline failed: circle used."]
+    plate = grown + Circle(SOCKET_CLEAR_R + 1.0)
+    closed = safe_offset(plate, 2.0)                                   # closing: bridge gaps between
+    smooth = safe_offset(closed, -2.0) if closed is not None else None # letters / lines, round inner corners
+    return Sketch((smooth or plate).clean().faces()), warnings
+
+
+def shape_cap(spec: ShapeSpec, style=None):
+    """(plate solid, inlay solid or None, warnings) in the keycap-local frame."""
+    style = style or KEYCAP_STYLES["standard"]
+    size = max(MIN_SIZE, min(MAX_SIZE, spec.size))
+    if spec.shape == "outline":
+        outline, pre_warn = outline_shape(spec, size)
+    else:
+        outline, pre_warn = shape_outline(spec.shape, size), []
+    probe = Sketch() + Circle(SOCKET_CLEAR_R)
+    if sum(f.area for f in (outline & probe).faces()) < probe.area * 0.98:
+        raise ValueError("לצורה אין מספיק חומר במרכז לפין המתג. / shape has no room for the switch stem.")
+    z0 = style.height - PLATE_T
+    plate = extrude(outline, PLATE_T)
+    plate = Pos(0, 0, z0) * plate
+    # MX cross socket from the underside (same dimensions as every keycap)
+    sock_h = style.socket_depth + 0.1
+    cross = (Pos(0, 0, z0 - 0.1) * Box(style.cross_length, style.cross_width, sock_h, align=(Align.CENTER, Align.CENTER, Align.MIN))
+             + Pos(0, 0, z0 - 0.1) * Box(style.cross_width, style.cross_length, sock_h, align=(Align.CENTER, Align.CENTER, Align.MIN)))
+    plate = plate - cross
+    content, warnings = place_content(spec, outline)
+    warnings = pre_warn + warnings
+    inlay = None
+    if content is not None:
+        top = style.height
+        inlay = Pos(0, 0, top - INLAY_DEPTH) * extrude(content, INLAY_DEPTH)
+        plate = plate - Pos(0, 0, top - INLAY_DEPTH) * extrude(content, INLAY_DEPTH + 0.5)
+    solids = plate.solids()
+    if len(solids) != 1:
+        raise ValueError(f"plate produced {len(solids)} solids")
+    return solids[0], inlay, warnings
+
+
+def shape_project(spec: ShapeSpec) -> Project:
+    """The one-key project whose body carries the shape cap (keychain included)."""
+    from ..text.engine import insert_key_visual, sync_keys_from_text
+
+    p = Project(name="shape")
+    sync_keys_from_text(p, "")
+    insert_key_visual(p, "right", None, "blank", "")
+    p.keychain.enabled = spec.keychain
+    p.keychain.side = spec.keychain_side if spec.keychain_side in ("top", "bottom", "left", "right") else "top"
+    p.colors.body, p.colors.cap, p.colors.legend = spec.body_color, spec.plate_color, spec.content_color
+    p.keycap_style = "standard"
+    return p
+
+
+def build_shape_clicker(spec: ShapeSpec, fonts=None):
+    """BuildResult with body + shape plate + inlay. Same consumers as every clicker (preview,
+    validation, Bambu export)."""
+    from .builder import Part, build_project
+
+    p = shape_project(spec)
+    res = build_project(p, fonts, include_switches=False)
+    if not res.ok:
+        return res
+    cap_part = next(pt for pt in res.parts if pt.role == "cap")
+    # placement: the same translation as the regular cap it replaces
+    bb_cap = cap_part.local.bounding_box()
+    bb_w = cap_part.solid.bounding_box()
+    dx, dy, dz = (bb_w.min.X - bb_cap.min.X, bb_w.min.Y - bb_cap.min.Y, bb_w.min.Z - bb_cap.min.Z)
+    try:
+        plate, inlay, warns = shape_cap(spec, res.style)
+    except ValueError as e:
+        res.errors.append(str(e))
+        return res
+    res.warnings += warns
+    tag = cap_part.group
+    res.parts = [pt for pt in res.parts if pt.role not in ("cap", "legend")]
+    res.parts.append(Part(f"{tag}_cap", "cap", Pos(dx, dy, dz) * plate, spec.plate_color, cap_part.key_id,
+                          group=tag, local=plate))
+    if inlay is not None:
+        res.parts.append(Part(f"{tag}_legend", "legend", Pos(dx, dy, dz) * inlay, spec.content_color,
+                              cap_part.key_id, group=tag, local=inlay))
+    return res

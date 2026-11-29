@@ -205,6 +205,58 @@ def cat():
     return head + ears - eyes - nose
 
 
+# --- Jewish holidays (original simple silhouettes, print-friendly) ------------------------------
+def chanukiah():
+    """Hanukkah menorah: base, stem, arm bar, eight candles and a taller shamash, with flames."""
+    sk = Sketch() + Pos(0, -4.5) * RectangleRounded(6.0, 1.1, 0.4) + Pos(0, -2.3) * Rectangle(1.0, 4.0)
+    sk += Pos(0, 0.0) * RectangleRounded(10.0, 1.0, 0.4)
+    xs = [-4.55, -3.4, -2.25, -1.1, 1.1, 2.25, 3.4, 4.55]
+    for x in xs:
+        sk += Pos(x, 1.3) * Rectangle(0.75, 2.2) + Pos(x, 2.95) * Ellipse(0.42, 0.62)
+    sk += Pos(0, 1.9) * Rectangle(0.85, 3.4) + Pos(0, 4.25) * Ellipse(0.45, 0.68)
+    return sk
+
+
+def dreidel():
+    body = Pos(0, -0.4) * RectangleRounded(6.6, 6.0, 1.0)
+    handle = Pos(0, 3.7) * RectangleRounded(1.5, 3.0, 0.5)
+    tip = _poly((-2.6, -3.0), (2.6, -3.0), (0, -5.4))
+    nun = Pos(0.35, -0.5) * Rectangle(0.9, 3.4) + Pos(-0.5, -1.75) * Rectangle(2.6, 0.9)
+    return (Sketch() + body + handle + tip) - nun
+
+
+def pomegranate():
+    fruit = Pos(0, -1.0) * Circle(4.1)
+    crown = _poly((-1.6, 2.6), (1.6, 2.6), (2.0, 4.6), (1.0, 3.7), (0, 4.9), (-1.0, 3.7), (-2.0, 4.6))
+    return Sketch() + fruit + crown
+
+
+def apple():
+    a = Sketch() + Pos(-1.45, -0.6) * Circle(3.3) + Pos(1.45, -0.6) * Circle(3.3) + Pos(0, -1.8) * Ellipse(3.6, 3.1)
+    stem = Pos(0.2, 3.4) * Rot(0, 0, -12) * RectangleRounded(0.8, 2.4, 0.3)
+    leaf = Pos(1.9, 3.6) * Rot(0, 0, 30) * Ellipse(1.6, 0.75)
+    return a + stem + leaf
+
+
+def hamsa():
+    palm = Pos(0, -1.8) * RectangleRounded(6.4, 5.4, 2.4)
+    fingers = (Pos(-1.65, 1.6) * RectangleRounded(1.5, 5.0, 0.74) + Pos(0, 2.0) * RectangleRounded(1.5, 5.8, 0.74)
+               + Pos(1.65, 1.6) * RectangleRounded(1.5, 5.0, 0.74))
+    thumbs = (Pos(-3.4, -0.4) * Rot(0, 0, 28) * RectangleRounded(1.5, 4.2, 0.74)
+              + Pos(3.4, -0.4) * Rot(0, 0, -28) * RectangleRounded(1.5, 4.2, 0.74))
+    eye = Pos(0, -2.2) * Ellipse(1.8, 1.15)
+    pupil = Pos(0, -2.2) * Circle(0.42)
+    return (Sketch() + palm + fingers + thumbs - eye) + pupil
+
+
+def candles():
+    sk = Sketch()
+    for x in (-2.3, 2.3):
+        sk += Pos(x, -0.6) * Rectangle(1.7, 6.0) + Pos(x, -4.3) * RectangleRounded(3.0, 1.2, 0.4)
+        sk += Pos(x, 3.7) * Ellipse(0.75, 1.15)
+    return sk
+
+
 SYMBOLS: dict[str, tuple[str, str, object]] = {
     # id: (Hebrew name, English name, builder)
     "heart": ("לב", "Heart", heart), "star": ("כוכב", "Star", star), "crown": ("כתר מלך", "King crown", crown),
@@ -219,6 +271,17 @@ SYMBOLS: dict[str, tuple[str, str, object]] = {
     "check": ("וי", "Check", check), "plus": ("פלוס", "Plus", plus), "play": ("הפעלה", "Play", play),
     "arrow_up": ("חץ למעלה", "Arrow up", lambda: arrow(0)), "arrow_down": ("חץ למטה", "Arrow down", lambda: arrow(180)),
     "arrow_left": ("חץ שמאלה", "Arrow left", lambda: arrow(90)), "arrow_right": ("חץ ימינה", "Arrow right", lambda: arrow(-90)),
+    "chanukiah": ("חנוכייה", "Hanukkah menorah", chanukiah), "dreidel": ("סביבון", "Dreidel", dreidel),
+    "pomegranate": ("רימון", "Pomegranate", pomegranate), "apple": ("תפוח", "Apple", apple),
+    "hamsa": ("חמסה", "Hamsa", hamsa), "candles": ("נרות שבת", "Shabbat candles", candles),
+}
+
+# picker categories (ids not listed fall into "symbols")
+SYMBOL_CATEGORIES: dict[str, tuple[str, list[str]]] = {
+    "holidays": ("חגים", ["chanukiah", "dreidel", "candles", "pomegranate", "apple", "magen_david", "hamsa"]),
+    "games": ("משחקים", ["gamepad", "dice", "trophy", "arrow_up", "arrow_down", "arrow_left", "arrow_right", "play"]),
+    "nature": ("טבע", ["sun", "moon", "cloud", "snowflake", "leaf", "clover", "flame", "drop", "paw", "cat"]),
+    "love": ("אהבה וכיף", ["heart", "star", "crown", "crown_queen", "smile", "music", "gem", "infinity", "home"]),
 }
 
 

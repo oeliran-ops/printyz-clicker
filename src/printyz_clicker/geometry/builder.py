@@ -277,11 +277,17 @@ def print_layout(res: BuildResult, gap: float = 6.0) -> list[Part]:
     out.append(Part("body", "body", body.solid, body.color, group="body", mesh=body.mesh))
     face_down = print_orientation(res)["cap"] == "face_down"
     h = res.style.height
-    pitch = res.style.bottom_width + gap
+    # spacing follows the real cap footprint (regular keycaps, or the larger plate of a shape clicker)
+    cap_w = res.style.bottom_width
+    for p in res.parts:
+        if p.role == "cap" and p.local is not None:
+            bb = p.local.bounding_box()
+            cap_w = max(cap_w, bb.size.X, bb.size.Y)
+    pitch = cap_w + gap
     groups = [p.group for p in res.parts if p.role == "cap"]
     n = len(groups)
     per_row = max(1, min(n, 5))
-    y0 = by0 - gap - res.style.bottom_width / 2
+    y0 = by0 - gap - cap_w / 2
     for i, g in enumerate(groups):
         r, c = divmod(i, per_row)
         x = (c - (per_row - 1) / 2) * pitch
