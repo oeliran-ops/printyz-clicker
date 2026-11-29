@@ -162,7 +162,7 @@ def validate(res: BuildResult, mesh_checks: bool = True) -> ValidationReport:
     for pt in res.printable_parts():
         valid, nsol = _solid_state(pt.solid)
         # a legend may have several islands (i, j, ה, ק ...) - each sits in its own pocket
-        islands_ok = nsol >= 1 if pt.role == "legend" else nsol == 1
+        islands_ok = nsol >= 1 if pt.role in ("legend", "base_text") else nsol == 1
         if not valid or not islands_ok:
             rep.add(f"{pt.name} solid", ERROR, f"valid={valid}, solids={nsol}")
             continue

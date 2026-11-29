@@ -156,6 +156,10 @@ class ShapeSpec:
     text: str = ""                       # content == "text"
     font_path: str = ""
     font_id: str = ""                    # registry id of the font (kept with orders)
+    bottom_text: str = ""                # optional text on the underside of the base (developer option)
+    bottom_font_path: str = ""
+    bottom_font_id: str = ""
+    bottom_color: str = "#2B2B2B"
     scale_pct: float = 70.0              # content size relative to the shape
     offset_x: float = 0.0                # mm, + = right
     offset_y: float = 0.0                # mm, + = up
@@ -273,6 +277,38 @@ def _content_sketch(spec: ShapeSpec) -> tuple[Sketch | None, list[str]]:
     return Sketch((pic + txt).faces()), warnings
 
 
+PLACED_FIT = [0.0]       # design size (%) actually used by the last place_content (after fitting)
+MIN_PRINT_LINE = 0.8     # mm: thinner lines of a picture / logo are thickened to this
+MIN_PRINT_AREA = 0.5     # mm²: smaller specks are left out
+
+
+def _printable_drawing(sk: Sketch) -> tuple[Sketch, list[str]]:
+    """A placed picture / logo made printable: specks under MIN_PRINT_AREA left out, lines thinner than
+    MIN_PRINT_LINE thickened (grown evenly, holes kept)."""
+    import manifold3d as m
+
+    notes = []
+    faces = [f for f in sk.faces() if f.area >= MIN_PRINT_AREA]
+    if len(faces) < len(sk.faces()):
+        notes.append(f"{len(sk.faces()) - len(faces)} נקודות זעירות בציור הושמטו. / tiny specks left out.")
+    if not faces:
+        return sk, notes
+    sk = Sketch(faces)
+    detail = min_detail_mm(sk)
+    if detail < MIN_PRINT_LINE:
+        loops = []
+        for f in faces:
+            for w in [f.outer_wire(), *f.inner_wires()]:
+                loops.append(_wire_points(w, 0.1).tolist())
+        grown = m.CrossSection(loops, m.FillRule.EvenOdd).offset((MIN_PRINT_LINE - detail) / 2, m.JoinType.Round,
+                                                                 circular_segments=24).simplify(0.02)
+        thick = _from_xs(grown)
+        if thick is not None:
+            sk = thick
+            notes.append("קווים דקים בציור עובו אוטומטית כדי שיודפסו. / thin lines thickened.")
+    return sk, notes
+
+
 def place_content(spec: ShapeSpec, outline: Sketch, layers: list | None = None):
     """Scale, rotate and move the content, then keep it inside the button (with EDGE_MARGIN) - it never
     reaches past the edge. With `layers` (normalised like the content) the same placement is applied to
@@ -285,7 +321,7 @@ def place_content(spec: ShapeSpec, outline: Sketch, layers: list | None = None):
     # text is fitted to a wide box, icons to a square one
     if spec.shape == "outline":                               # plate was grown around the content
         box_w = box_h = max(obb.size.X, obb.size.Y) - 2 * OUTLINE_BORDER
-    elif spec.content == "text":
+    elif spec.content == "text" or bb.size.X > 1.4 * bb.size.Y:     # text and wide logos: use the width
         box_w, box_h = obb.size.X * 0.78, obb.size.Y * 0.5
     else:
         box_w = box_h = min(obb.size.X, obb.size.Y) * 0.72
@@ -295,7 +331,6 @@ def place_content(spec: ShapeSpec, outline: Sketch, layers: list | None = None):
     s = min(box_w / bb.size.X, box_h / bb.size.Y) * pct
     if spec.shape == "outline":                               # exactly the scale outline_shape used
         s = outline_params(spec, base, effective_size(spec))[0]
-    cbb = Sketch(base.scale(s).faces()).bounding_box()
     rot = max(-180.0, min(180.0, spec.rotation))
     lim = max(obb.size.X, obb.size.Y) / 2
     ox, oy = max(-lim, min(lim, spec.offset_x)), max(-lim, min(lim, spec.offset_y))
@@ -303,28 +338,42 @@ def place_content(spec: ShapeSpec, outline: Sketch, layers: list | None = None):
         ox = oy = 0.0                                           # the button follows the content
 
     def place(x: Sketch) -> Sketch:
-        x = Pos(-cbb.center().X, -cbb.center().Y) * Sketch(x.scale(s).faces())
+        x = Pos(-bc.X * s, -bc.Y * s) * Sketch(x.scale(s).faces())
         x = Pos(ox, oy) * (Rot(0, 0, rot) * x)
         return x if isinstance(x, Sketch) else Sketch(x.faces())
 
-    sk = place(base)
+    bc = base.bounding_box().center()
     inside = inset(outline, EDGE_MARGIN)
     if inside is None:
         return None, warnings + ["הצורה קטנה מדי לתוכן. / shape too small for content."]
+    # the design never reaches past the shape: too big -> the largest size that fits (the page is told)
+    s_req = s
+    for _ in range(16):
+        sk = place(base)
+        a0 = sum(f.area for f in sk.faces())
+        a1 = sum(f.area for f in (sk & inside).faces()) if sk.faces() else 0.0
+        if a0 <= 0 or a1 >= a0 * 0.995 or s < s_req * 0.25:
+            break
+        s *= 0.94
+    PLACED_FIT[0] = round(min(max(spec.scale_pct, 20.0), MAX_SCALE_PCT) * s / s_req, 1)
+    sk = place(base)
     if layers is not None:
         out = []
         for lay in layers:
             out.append(Sketch((place(lay) & inside).faces()) if lay.faces() else Sketch())
         return out, warnings
+    if spec.content == "svg":                     # pictures / logos: printable as they come
+        sk, fixes = _printable_drawing(sk)
+        warnings += fixes
     area0 = sum(f.area for f in sk.faces())
     clipped = Sketch((sk & inside).faces()) if sk.faces() else sk
     area1 = sum(f.area for f in clipped.faces())
     if area1 < 0.5:
         return None, warnings + ["העיצוב יצא מחוץ לצורה. / content is outside the shape."]
-    if area1 < area0 * 0.99:
-        warnings.append("חלק מהעיצוב נחתך בקצה הצורה — הקטינו או הזיזו אותו. / part of the content was cut at the edge.")
+    if area1 < area0 * 0.99:                                   # only when moved off the shape
+        warnings.append("חלק מהעיצוב יוצא מהצורה — הזיזו אותו חזרה למרכז. / part of the content is off the shape.")
     detail = min_detail_mm(clipped)
-    if detail < 0.8:
+    if detail < 0.8 and spec.content != "svg":                 # pictures were already thickened
         warnings.append(f"פרט דק ({detail:.2f} מ\"מ) — ייתכן שלא יודפס היטב; הגדילו את התוכן. / thin detail {detail:.2f} mm.")
     return clipped, warnings
 
@@ -559,7 +608,7 @@ def add_content(spec: ShapeSpec, style, outline: Sketch, button):
 
 def _strip_colours(r):
     button, inlays, warnings = r
-    return button, [x for _, x in inlays], warnings
+    return button, [x for _, x in inlays], warnings, PLACED_FIT[0]
 
 
 def content_inlays(spec: ShapeSpec, style, outline: Sketch, button):
@@ -567,6 +616,7 @@ def content_inlays(spec: ShapeSpec, style, outline: Sketch, button):
     per colour layer (the same placement for all); everything else one inlay in content_color."""
     btn = inset(outline, SHAPE_CLICKER.wall + SHAPE_CLICKER.gap)
     content, warnings = place_content(spec, btn)
+    fit = PLACED_FIT[0]
     if content is None:
         return button, [], warnings
     h = style.height
@@ -581,6 +631,7 @@ def content_inlays(spec: ShapeSpec, style, outline: Sketch, button):
     solids = cut.solids()
     if len(solids) != 1:
         raise ValueError(f"button produced {len(solids)} solids")
+    PLACED_FIT[0] = fit
     return solids[0], inlays, warnings
 
 
@@ -599,6 +650,34 @@ def shape_project(spec: ShapeSpec) -> Project:
     # as low as the stem allows, plus room for the thicker button top above the socket
     p.keycap_height = min_keycap_height(st) + st.stem_offset + max(0.0, SHAPE_CLICKER.top - st.top_thickness)
     return p
+
+
+BOTTOM_DEPTH = 0.6       # flush inlay depth of the text under the base (printed first, on the plate)
+
+
+def bottom_text_solid(spec: ShapeSpec, outline: Sketch, z0: float, cx: float, cy: float):
+    """The underside text, mirrored (it reads right when the clicker is turned over), fitted inside the
+    base with a margin; None without text."""
+    import dataclasses
+
+    from build123d import Plane
+
+    if not spec.bottom_text.strip():
+        return None
+    t = _text_sketch(dataclasses.replace(spec, text=spec.bottom_text, font_path=spec.bottom_font_path or spec.font_path))
+    if t is None:
+        return None
+    t = Sketch(t.mirror(Plane.YZ).faces())
+    region = inset(outline, 4.0)
+    if region is None:
+        return None
+    rb, tb = region.bounding_box(), t.bounding_box()
+    k = min(rb.size.X * 0.8 / tb.size.X, rb.size.Y * 0.45 / tb.size.Y, 1.25)   # letters at most ~9 mm
+    t = Sketch((Pos(-tb.center().X * k + rb.center().X, -tb.center().Y * k + rb.center().Y) * t.scale(k)).faces())
+    t = Sketch((t & region).faces())
+    if not t.faces():
+        return None
+    return Pos(cx, cy, z0) * extrude(t, BOTTOM_DEPTH)
 
 
 KC_SIDE_ANGLE = {"top": 0.0, "right": 90.0, "bottom": 180.0, "left": -90.0}   # rotates that side to +Y
@@ -636,10 +715,13 @@ def shaped_base(spec: ShapeSpec, outline: Sketch, body, body_spec, cx: float, cy
         tab = Rot(0, 0, -a) * tab
         tab_solid = Pos(cx, cy, z0) * extrude(Sketch(tab.faces()), min(k.thickness, floor - z0))
         base = base + (tab_solid - cup)          # only outside the cup
+    text = bottom_text_solid(spec, outline, z0, cx, cy)
+    if text is not None:
+        base = base - Pos(0, 0, -0.01) * text        # flush pocket from below
     solids = base.solids() if hasattr(base, "solids") else []
     if len(solids) != 1:
         raise ValueError("לא ניתן לבנות את הבסיס בצורה הזו. / shaped base is not one solid.")
-    return solids[0]
+    return solids[0], text
 
 
 _CACHE: dict = {}
@@ -711,16 +793,20 @@ def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
         # the inlay depends on the geometry only (not on colours): a colour change reuses it
         ikey = ("inlay",) + key + _content_key(spec) + (round(spec.scale_pct, 2), round(spec.offset_x, 2),
                                                         round(spec.offset_y, 2), round(spec.rotation, 2))
-        plate, solids, warns = _cached(ikey, lambda: _strip_colours(content_inlays(spec, res.style, outline, button)))
+        plate, solids, warns, fit = _cached(ikey, lambda: _strip_colours(content_inlays(spec, res.style, outline, button)))
+        res.fitted_scale_pct = fit if spec.shape != "outline" else None
         cols = (list(spec.layer_colors) + [spec.content_color] * len(solids)) if len(solids) > 1 else [spec.content_color]
         inlays = [(cols[i], x) for i, x in enumerate(solids)]
-        base = _cached(("base", spec.keychain, spec.keychain_side) + key, lambda: shaped_base(
-            spec, outline, body_part.solid, mech.body, dx, dy, rim))
+        base, base_text = _cached(("base", spec.keychain, spec.keychain_side, spec.bottom_text,
+                                   spec.bottom_font_path) + key,
+                                  lambda: shaped_base(spec, outline, body_part.solid, mech.body, dx, dy, rim))
     except ValueError as e:
         res.errors.append(str(e))
         return res
     res.warnings += pre_warn + warns
     body_part.solid, body_part.mesh = base, None
+    if base_text is not None:                    # its own part / colour, belongs to the base (group "body")
+        res.parts.append(Part("base_text", "base_text", base_text, spec.bottom_color, group="body"))
     tag = cap_part.group
     res.parts = [pt for pt in res.parts if pt.role not in ("cap", "legend")]
     res.parts.append(Part(f"{tag}_cap", "cap", _placed(plate, dx, dy, dz),

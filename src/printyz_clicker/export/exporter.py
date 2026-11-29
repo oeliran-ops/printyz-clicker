@@ -24,7 +24,7 @@ def safe_name(name: str) -> str:
 def filament_map(res: BuildResult) -> dict[str, int]:
     """Colour -> extruder (AMS slot) in order body, caps, legends."""
     order: dict[str, int] = {}
-    for role in ("body", "cap", "legend"):
+    for role in ("body", "cap", "legend", "base_text"):
         for p in res.parts:
             if p.printable and p.role == role and p.color.upper() not in order:
                 order[p.color.upper()] = len(order) + 1

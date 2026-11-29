@@ -98,6 +98,12 @@
   <p class="muted small">הגודל הוא הצלע הארוכה של הצורה (20–70 מ״מ). כל טווח מתחיל אחרי הקודם.</p>
 </fieldset>
 
+<fieldset><legend>אפשרויות מפתח (קליקר צורה)</legend>
+  <label class="check"><input type="checkbox" name="feat_bottom_text" {% if features.get('bottom_text') %}checked{% endif %}>
+    כיתוב בתחתית הבסיס – הלקוח יכול להוסיף שם או הקדשה מתחת לקליקר (משובץ בצבע נפרד, מודפס ראשון על המגש)</label>
+  <p class="muted small">כבוי = הלקוחות לא רואים את האפשרות. מומלץ להדפיס דוגמה לפני שמפעילים.</p>
+</fieldset>
+
 <fieldset><legend>תשלום בביט</legend>
   <label>מספר הטלפון לתשלום בביט <input type="text" name="pay_bit_phone" value="{{ payment.get('bit_phone', '') }}" placeholder="05X-XXXXXXX" dir="ltr"></label>
   <label>קישור תשלום בביט (אם יש לך קישור קבוע לביט עסקי – לא חובה) <input type="url" name="pay_bit_link" value="{{ payment.get('bit_link', '') }}" placeholder="https://..." dir="ltr"></label>

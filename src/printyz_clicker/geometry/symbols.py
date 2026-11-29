@@ -329,47 +329,72 @@ def svg_sketch(path: str, normalise: bool = True) -> tuple[Sketch, list[str]]:
     """Import filled shapes from an SVG file. Returns (sketch, warnings). Raises SvgImportError
     for files that cannot become printable geometry (spec 20). normalise=False keeps the SVG's own
     coordinates (y flipped), so several files of one drawing (colour layers) stay aligned."""
+    import re
+
     from matplotlib.path import Path as MPath
-    from svgpathtools import svg2paths2
+    from svgpathtools import Document
 
     warnings: list[str] = []
     try:
-        paths, attrs, _ = svg2paths2(str(path), convert_circles_to_paths=True, convert_ellipses_to_paths=True,
-                                     convert_lines_to_paths=False, convert_polylines_to_paths=True,
-                                     convert_polygons_to_paths=True, convert_rectangles_to_paths=True)
+        doc = Document(str(path))
+        flat = doc.paths()                     # every shape, with its own and its groups' transforms applied
     except Exception as e:  # noqa: BLE001
         raise SvgImportError(f"קובץ SVG לא תקין: {e} / invalid SVG") from e
-    loops: list[np.ndarray] = []
-    for p, a in zip(paths, attrs):
-        style = (a.get("style", "") + ";" + a.get("fill", "")).replace(" ", "")
-        if "fill:none" in style or a.get("fill") == "none":
+    parent = {c: p for p in doc.tree.iter() for c in p}
+
+    def fill_of(el) -> str:                    # the fill that applies, inherited from the groups above
+        while el is not None:
+            m = re.search(r"fill\s*:\s*([^;]+)", el.get("style", ""))
+            f = m.group(1).strip() if m else el.get("fill")
+            if f is not None:
+                return f.strip().lower()
+            el = parent.get(el)
+        return "#000000"
+
+    import manifold3d as m
+
+    def rule_of(el) -> str:                    # fill-rule, inherited like fill
+        while el is not None:
+            mm = re.search(r"fill-rule\s*:\s*([^;]+)", el.get("style", ""))
+            r = mm.group(1).strip() if mm else el.get("fill-rule")
+            if r is not None:
+                return r.strip().lower()
+            el = parent.get(el)
+        return "nonzero"
+
+    # every path is filled by its own rule (nonzero / evenodd); the paths are then united: shapes on top
+    # of each other (a shadow under the letters, layered logos) simply add up
+    total, n_loops = None, 0
+    for p in flat:
+        el = getattr(p, "element", None)
+        if fill_of(el) in ("none", "transparent"):
             warnings.append("נמצא קו ללא מילוי (stroke) — הוא לא יודפס. המר אותו לצורה ב־Illustrator. / "
                             "stroke-only path ignored (convert strokes to outlines).")
             continue
-        if "transform" in a:
-            warnings.append("לנתיב יש transform — ייתכן שהמיקום לא מדויק. / path transform ignored.")
+        loops = []
         for sub in p.continuous_subpaths():
             if len(sub) == 0:
                 continue
             if abs(sub.start - sub.end) > 1e-3 * max(1.0, sub.length()):
                 warnings.append("נמצא מסלול פתוח — נסגר אוטומטית. / open path closed automatically.")
-            if len(loops) >= MAX_SVG_LOOPS:
+            n_loops += 1
+            if n_loops > MAX_SVG_LOOPS:
                 raise SvgImportError("קובץ ה־SVG מורכב מדי. / SVG has too many shapes.")
             n = max(24, min(MAX_SVG_POINTS, int(sub.length() / 0.5)))   # bounded work per contour
             pts = np.array([sub.point(t) for t in np.linspace(0, 1, n, endpoint=False)])
-            loops.append(np.stack([pts.real, -pts.imag], 1))        # SVG y points down
-    if not loops:
+            loops.append(np.stack([pts.real, -pts.imag], 1).tolist())  # SVG y points down
+        if not loops:
+            continue
+        rule = m.FillRule.EvenOdd if rule_of(el) == "evenodd" else m.FillRule.NonZero
+        xs = m.CrossSection(loops, rule)
+        total = xs if total is None else total + xs
+    if total is None or total.is_empty():
         raise SvgImportError("לא נמצאו צורות מלאות בקובץ. / no filled shapes found.")
-    # even-odd nesting: depth parity decides material vs hole
-    mp = [MPath(lp) for lp in loops]
-    faces = []
-    for i, lp in enumerate(loops):
-        depth = sum(1 for j, other in enumerate(mp) if j != i and other.contains_point(lp[0]))
-        f = Face(Wire.make_polygon([(x, y, 0) for x, y in lp], close=True))
-        faces.append((depth, f))
-    sk = Sketch()
-    for depth, f in sorted(faces, key=lambda t: t[0]):
-        sk = sk + f if depth % 2 == 0 else sk - f
+    from .shape_clicker import _from_xs
+
+    sk = _from_xs(total.simplify(1e-3))
+    if sk is None:
+        raise SvgImportError("הצורות בקובץ מבטלות זו את זו. / shapes cancel out.")
     sk = Sketch(sk.clean().faces())
     if not sk.faces():
         raise SvgImportError("הצורות בקובץ מבטלות זו את זו. / shapes cancel out.")

@@ -186,3 +186,5 @@ h2.sec{font-size:18px}
 .font-link .lbl{color:var(--muted)}
 .kind{display:flex;flex-direction:column;align-items:center;gap:4px}
 .kind svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.drop{border:2px dashed var(--line);border-radius:12px;padding:12px;text-align:center;color:var(--muted);display:grid;gap:8px;justify-items:center;margin:8px 0}
+.drop.over{border-color:var(--accent);background:#FFF8EE}

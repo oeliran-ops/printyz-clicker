@@ -105,6 +105,9 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         return response
 
     app.add_middleware(SessionMiddleware, secret_key=s.secret_key, same_site="lax", https_only=s.base_url.startswith("https"))
+    from starlette.middleware.gzip import GZipMiddleware
+
+    app.add_middleware(GZipMiddleware, minimum_size=2000)    # settings and 3D previews are large JSON
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     tpl = Jinja2Templates(directory=HERE / "templates")
     tpl.env.globals.update(site=s.site_name, statuses=STATUSES)
@@ -207,8 +210,29 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         return FileResponse(e.path, media_type="font/ttf")
 
     # ======================================================================== configurator API
+    # The configurators' settings change only when the owner edits them, so they are computed once and
+    # kept until the settings they come from change (drawings of shapes / icons are slow to make).
+    import threading
+
+    _memo: dict = {}
+    _memo_lock = threading.RLock()               # one computation at a time (the geometry kernel is not
+                                                 # thread safe)
+
+    def memo(name: str, make):
+        import json as _json
+
+        key = _json.dumps([name, db.get("policy"), db.get("pricing"), db.get("hidden_symbols", []),
+                           db.get("shape_icons", []), db.get("shape_features", {})], sort_keys=True, default=str)
+        with _memo_lock:
+            if _memo.get(name, (None,))[0] != key:
+                _memo[name] = (key, make())
+            return _memo[name][1]
+
     @app.get("/api/config")
     def config():
+        return memo("config", make_config)
+
+    def make_config():
         from printyz_clicker.geometry.symbols import SYMBOLS, sketch_to_svg, symbol_sketch
 
         pol = policy()
@@ -240,6 +264,9 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
 
     @app.get("/api/shape/config")
     def shape_config():
+        return memo("shape_config", make_shape_config)
+
+    def make_shape_config():
         from printyz_clicker.geometry.shape_clicker import (MAX_SIZE, MIN_SIZE, SHAPE_CATEGORIES, SHAPES,
                                                              full_base_size, shape_outline)
         from printyz_clicker.geometry.symbols import SYMBOL_CATEGORIES, SYMBOLS, sketch_to_svg, symbol_sketch
@@ -274,7 +301,8 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                 "fonts": [f for f in base["fonts"] if f["id"] in keep],
                 "keychain": base["keychain"], "shapes": shapes, "shape_categories": SHAPE_CATEGORIES,
                 "icons": list(uniq.values()), "icon_categories": cats, "min_size": MIN_SIZE, "max_size": MAX_SIZE,
-                "bands": shape.bands(pricing()), "svg_upload": True}
+                "bands": shape.bands(pricing()), "svg_upload": True,
+                "features": db.get("shape_features", {})}
 
     @app.post("/api/shape/image")
     async def api_shape_image(request: Request, file: UploadFile = File(...), invert: str = Form("")):
@@ -298,6 +326,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
     @app.post("/api/shape/preview")
     async def api_shape_preview(request: Request):
         data = await request.json()
+        data["_features"] = db.get("shape_features", {})       # never from the browser
         return JSONResponse(await in_pool(shape.preview, data, db.get("policy"), pricing(), icon_library(),
                                           lane=visitor_lane(request)))
 
@@ -326,7 +355,8 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
             return recent_orders[dedupe][1]
         tmp = s.data_dir / "orders" / f"tmp-{secrets.token_hex(8)}.printyz-order"
         if body.get("product") == "shape":
-            res = await in_pool(shape.make_order_file, body.get("design") or {}, db.get("policy"), pricing(),
+            design = dict(body.get("design") or {}) | {"_features": db.get("shape_features", {})}
+            res = await in_pool(shape.make_order_file, design, db.get("policy"), pricing(),
                                 icon_library(), customer, str(tmp), lane=visitor_lane(request))
         else:
             res = await in_pool(engine.make_order_file, body.get("design") or {}, db.get("policy"), pricing(),
@@ -398,6 +428,15 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                           f"שלום {o['name']},\n\nקיבלנו את ההזמנה שלך ({order_label(o)}, "
                           f"₪{o['price']:g}).\nמעקב אחרי ההזמנה: {track_url}\n\n{s.site_name}",
                           html=wrap.format(body), inline=[("preview", preview, "image/png")])
+
+    def _prepare_configs():                    # ready before the first visitor asks
+        try:
+            config()
+            shape_config()
+        except Exception:  # noqa: BLE001
+            pass
+
+    threading.Thread(target=_prepare_configs, daemon=True).start()
 
     # ======================================================================== admin
     def require_admin(request: Request):
@@ -570,7 +609,8 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         return admin_page(request, "admin/settings.html", pol=policy(), pr=PricingRules.from_dict(pricing()),
                           palette=STANDARD_PALETTE, mail=notify.email_status(s),
                           contact=db.get("contact", {}), fonts=engine.fonts().customer_fonts(),
-                          payment=db.get("payment", {}), bands=shape.bands(pricing()))
+                          payment=db.get("payment", {}), bands=shape.bands(pricing()),
+                          features=db.get("shape_features", {}))
 
     @app.post("/admin/test-email")
     async def admin_test_email(request: Request, csrf: str = Form("")):
@@ -652,6 +692,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                            ("phone", "whatsapp", "email", "instagram", "facebook", "about",
                             "legal_name", "business_id", "city", "delivery", "production_days")})
         db.put("payment", {k: form.get(f"pay_{k}", "").strip()[:300] for k in ("bit_phone", "bit_link", "note")})
+        db.put("shape_features", {"bottom_text": "feat_bottom_text" in form})
         return RedirectResponse("/admin/settings?saved=1", 303)
 
     # ---- icon library (shape clicker) --------------------------------------------------------
@@ -806,7 +847,8 @@ def order_label(o: dict) -> str:
     """One readable line for any order (emails, admin, tracking page)."""
     sm = o.get("summary") or {}
     if sm.get("product") == "shape":
-        return f"קליקר צורה {sm.get('shape', '')} {sm.get('size', 0):g} מ״מ — “{sm.get('text', '')}”"
+        under = f" · בתחתית: “{sm['bottom_text']}”" if sm.get("bottom_text") else ""
+        return f"קליקר צורה {sm.get('shape', '')} {sm.get('size', 0):g} מ״מ — “{sm.get('text', '')}”{under}"
     return f"קליקר “{sm.get('text', '')}” · {sm.get('key_count', '')} מקשים"
 
 

@@ -276,6 +276,9 @@ def print_layout(res: BuildResult, gap: float = 6.0) -> list[Part]:
     bx0, by0, bx1, by1 = res.body.outline_bbox
     by0 = min(by0, body.solid.bounding_box().min.Y)     # a shape clicker's base is wider than the outline
     out.append(Part("body", "body", body.solid, body.color, group="body", mesh=body.mesh))
+    for p in res.parts:                          # e.g. text inlaid under a shape clicker's base
+        if p.group == "body" and p is not body and p.printable:
+            out.append(Part(p.name, p.role, p.solid, p.color, p.key_id, group="body"))
     face_down = print_orientation(res)["cap"] == "face_down"
     h = res.style.height
     # spacing follows the real cap footprint (regular keycaps, or the larger plate of a shape clicker)

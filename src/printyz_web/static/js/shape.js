@@ -21,7 +21,7 @@ const state = {
   shape: "heart", size: 43, content: "icon", icon: "heart", lines: ["שם"], font: null,
   svg: "", svgName: "", svgSource: "", layerColors: [],
   scale_pct: 70, rotation: 0, offset_x: 0, offset_y: 0,
-  colors: {}, keychain: { enabled: true, side: "bottom" }, iconCat: null,
+  colors: {}, keychain: { enabled: true, side: "bottom" }, iconCat: null, bottomText: "",
 };
 let currentStep = "shape";
 const view = { exploded: false, show_switch: false, cut: false };
@@ -51,7 +51,8 @@ function restoreDesign(d) {                      // everything checked against t
   }
   state.layerColors = Array.isArray(d.layerColors) ? d.layerColors.filter(okHex).slice(0, 3) : [];
   for (const k of ["scale_pct", "rotation", "offset_x", "offset_y"]) if (Number.isFinite(+d[k])) state[k] = +d[k];
-  for (const w of ["plate", "content", "body"]) if (d.colors && okHex(d.colors[w])) state.colors[w] = d.colors[w];
+  for (const w of ["plate", "content", "body", "bottom"]) if (d.colors && okHex(d.colors[w])) state.colors[w] = d.colors[w];
+  if (typeof d.bottomText === "string") state.bottomText = d.bottomText.slice(0, 40);
   if (d.keychain) state.keychain = { enabled: d.keychain.enabled !== false, side: SIDES[d.keychain.side] ? d.keychain.side : "bottom" };
   if (typeof d.iconCat === "string") state.iconCat = d.iconCat;
 }
@@ -97,8 +98,9 @@ toggle("#opt-switch", "show_switch", () => update(true, false));     // the swit
 
 // ------------------------------------------------------------------ preview
 let timer = null, seq = 0;
+let notes = [];                                    // about the last upload; kept until the next change
 function update(now, record = true) {
-  if (record) remember();
+  if (record) { remember(); notes = []; showMessages([], []); }
   saveDesign();
   clearTimeout(timer);
   timer = setTimeout(requestPreview, now === true ? 0 : 300);
@@ -112,7 +114,8 @@ function design() {
     icon: state.icon, text: state.lines.join("\n"), font: state.font,
     svg: contentKind() === "svg" ? state.svg : "", layer_colors: state.layerColors,
     scale_pct: state.scale_pct, rotation: state.rotation, offset_x: state.offset_x, offset_y: state.offset_y,
-    colors: state.colors, keychain: state.keychain, show_switch: view.show_switch };
+    colors: state.colors, keychain: state.keychain, show_switch: view.show_switch,
+    bottom_text: cfg.features && cfg.features.bottom_text ? state.bottomText : "" };
 }
 
 // One request at a time: while the server is building, further changes only mark the design dirty, and
@@ -128,10 +131,13 @@ async function requestPreview() {
       body: JSON.stringify(design()) });
     const data = await r.json();
     if (my !== seq || dirty) return;          // a newer design is waiting: skip drawing this one
-    showMessages(data.errors, data.warnings);
+    showMessages(data.errors, [...notes, ...(data.warnings || [])]);
     if (data.parts.length) viewer.showParts(data.parts);
     if (data.size && data.size !== state.size) {        // the server raised it to what the design needs
       setSize(data.size); committed = snapshot(); saveDesign();
+    }
+    if (data.scale_pct && Math.abs(data.scale_pct - state.scale_pct) > 0.5) {   // the most that fits the shape
+      state.scale_pct = Math.round(data.scale_pct); sliders.scale && sliders.scale(); committed = snapshot(); saveDesign();
     }
     if (contentKind() === "svg" && (data.layer_colors || []).length && state.layerColors.length !== data.layer_colors.length) {
       state.layerColors = data.layer_colors.slice(); committed = snapshot(); renderLayerColors(); saveDesign();
@@ -150,7 +156,7 @@ async function requestPreview() {
 
 function showMessages(errors, warnings) {
   $("#messages").replaceChildren(...errors.map((m) => el("div", { class: "msg err" }, m)),
-    ...(warnings || []).slice(0, 2).map((m) => el("div", { class: "msg warn" }, m)));
+    ...(warnings || []).slice(0, 3).map((m) => el("div", { class: "msg warn" }, m)));
 }
 
 // ------------------------------------------------------------------ controls
@@ -204,6 +210,7 @@ function outlineMode() {
   $("#outline-note").hidden = !ol;
   $("#outline-text").hidden = !(ol && (state.content === "text" || state.content === "icon_text"));
   $("#scale-box").hidden = ol || state.content === "none";
+  $("#outline-size-note").hidden = !(ol && state.content !== "none");
 }
 
 // every shape has a minimum size that holds the switch (the server enforces the same rule)
@@ -334,6 +341,14 @@ function renderColors() {
   swatchRow($("#c-plate"), cfg.colors, state.colors.plate, (h) => { state.colors.plate = h; update(); });
   swatchRow($("#c-content"), cfg.colors, state.colors.content, (h) => { state.colors.content = h; update(); });
   swatchRow($("#c-body"), cfg.colors, state.colors.body, (h) => { state.colors.body = h; update(); });
+  const bottom = !!(cfg.features && cfg.features.bottom_text);
+  $("#bottom-box").hidden = !bottom;
+  $("#bottom-color-box").hidden = !(bottom && state.bottomText.trim());
+  if (bottom) {
+    swatchRow($("#c-bottom"), cfg.colors, state.colors.bottom || cfg.defaults.legend,
+      (h) => { state.colors.bottom = h; update(); });
+    $("#bottom-text").value = state.bottomText;
+  }
   renderLayerColors();
 }
 
@@ -427,23 +442,23 @@ async function traceImage() {
     $("#busy").classList.remove("on");
   }
 }
-$("#img-file").addEventListener("change", (e) => {
-  const file = e.target.files[0];
-  e.target.value = "";
+function takeImage(file) {
   if (!file) return;
+  if (!/^image\/(png|jpeg|webp)$/.test(file.type)) { showMessages(["אפשר להעלות תמונה מסוג PNG, JPG או WEBP."], []); return; }
   if (file.size > 6 * 1024 * 1024) { showMessages(["התמונה גדולה מדי (עד 6MB)."], []); return; }
   lastImage = file; inverted = false; $("#img-invert").setAttribute("aria-pressed", "false");
   traceImage();
-});
+}
+$("#img-file").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; takeImage(f); });
 $("#img-invert").addEventListener("click", () => {
   if (!lastImage) return;
   inverted = !inverted; $("#img-invert").setAttribute("aria-pressed", String(inverted));
   traceImage();
 });
-$("#svg-file").addEventListener("change", async (e) => {
-  const file = e.target.files[0];
-  e.target.value = "";
+$("#svg-file").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; takeSvg(f); });
+async function takeSvg(file) {
   if (!file) return;
+  if (!/\.svg$/i.test(file.name) && file.type !== "image/svg+xml") { showMessages(["כאן מעלים קובץ SVG. תמונה רגילה מעלים ב'תמונה'."], []); return; }
   if (file.size > 200000) { showMessages(["קובץ ה־SVG גדול מדי (עד 200KB)."], []); return; }
   $("#busy").classList.add("on");
   try {
@@ -453,17 +468,33 @@ $("#svg-file").addEventListener("change", async (e) => {
     if (!r.ok) throw new Error(data.detail || "שגיאה");
     state.svg = data.svg; state.svgName = file.name; state.svgSource = "svg"; state.layerColors = data.colors || [];
     renderContent(); renderLayerColors(); update(true);
-    if (state.layerColors.length > 1) showMessages([], [`הקובץ צבעוני: ${state.layerColors.length} צבעים. אפשר לשנות אותם במסך "צבעים".`]);
+    if (state.layerColors.length > 1) notes.push(`הקובץ צבעוני: ${state.layerColors.length} צבעים. אפשר לשנות אותם במסך "צבעים".`);
+    if (data.note) notes.push(data.note);
   } catch (err) {
     showMessages([`הקובץ לא התקבל: ${err.message || err}`], []);
     $("#busy").classList.remove("on");
   }
-});
+}
+// drag & drop onto the picture / SVG areas
+for (const [id, take] of [["#img-drop", takeImage], ["#svg-drop", takeSvg]]) {
+  const zone = $(id);
+  zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("over"); });
+  zone.addEventListener("dragleave", () => zone.classList.remove("over"));
+  zone.addEventListener("drop", (e) => {
+    e.preventDefault(); zone.classList.remove("over");
+    take(e.dataTransfer.files && e.dataTransfer.files[0]);
+  });
+}
 
 // ------------------------------------------------------------------ init
 async function init() {
   cfg = await (await fetch("/api/shape/config")).json();
-  state.colors = { plate: cfg.defaults.cap, content: cfg.defaults.legend, body: cfg.defaults.body };
+  state.colors = { plate: cfg.defaults.cap, content: cfg.defaults.legend, body: cfg.defaults.body, bottom: cfg.defaults.cap };
+  $("#bottom-text").addEventListener("input", (e) => {
+    state.bottomText = e.target.value.slice(0, 40);
+    $("#bottom-color-box").hidden = !state.bottomText.trim();
+    update();
+  });
   state.font = (cfg.fonts.find((f) => f.id === "gf:rubik-700") || cfg.fonts[0] || {}).id;
   if (!cfg.shapes.some((s) => s.id === state.shape) && cfg.shapes.length) state.shape = cfg.shapes[0].id;
   if (!cfg.icons.some((i) => i.id === state.icon) && cfg.icons.length) state.icon = cfg.icons[0].id;

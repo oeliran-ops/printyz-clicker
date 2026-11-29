@@ -55,7 +55,12 @@ def shape_fonts(policy: CustomerPolicy) -> list[str]:
 
 
 def clean_svg(text: str) -> str:
-    """Accept only a plain SVG document: bounded size, no DOCTYPE / entities / scripts."""
+    """A safe, plain SVG drawing from what design programs export (Illustrator, Inkscape, Canva...).
+    Their usual extras are cleaned instead of refused: the XML/DOCTYPE header, <style> classes (turned
+    into fill colours), metadata, embedded pictures, scripts and event handlers. Refused only: entity
+    definitions (XML bombs), files that are not SVG, too big, or unreadable."""
+    import xml.etree.ElementTree as ET
+
     if not isinstance(text, str) or not text.strip():
         raise ValueError("קובץ SVG ריק.")
     if len(text.encode()) > MAX_SVG_BYTES:
@@ -63,9 +68,48 @@ def clean_svg(text: str) -> str:
     low = text.lower()
     if "<svg" not in low:
         raise ValueError("זה לא קובץ SVG.")
-    if re.search(r"<!doctype|<!entity|<script|<foreignobject|xlink:href\s*=\s*[\"']?(?!#)", low):
-        raise ValueError("קובץ ה־SVG מכיל רכיבים שאינם נתמכים.")
-    return text
+    if "<!entity" in low or re.search(r"<!doctype[^>]*\[", low):
+        raise ValueError("קובץ ה־SVG מכיל הגדרות שאינן נתמכות (ENTITY). שמרו אותו שוב כ־SVG רגיל.")
+    text = re.sub(r"<\?xml[^>]*\?>", "", text)
+    text = re.sub(r"<!doctype[^>]*>", "", text, flags=re.I)
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    try:
+        ET.register_namespace("", "http://www.w3.org/2000/svg")
+        ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
+        root = ET.fromstring(text.strip())
+    except ET.ParseError as e:
+        raise ValueError("לא הצלחנו לקרוא את קובץ ה־SVG. נסו לשמור אותו שוב מתוכנת העיצוב.") from e
+    if root.tag.rsplit("}", 1)[-1] != "svg":
+        raise ValueError("זה לא קובץ SVG.")
+    # <style> classes -> fill attributes (design programs colour shapes this way)
+    classes: dict[str, str] = {}
+    for el in root.iter():
+        if el.tag.rsplit("}", 1)[-1] == "style" and el.text:
+            for sel, body in re.findall(r"([^{}]+)\{([^}]*)\}", el.text):
+                m = re.search(r"fill\s*:\s*([^;]+)", body)
+                if m:
+                    for c in re.findall(r"\.([\w-]+)", sel):
+                        classes[c] = m.group(1).strip()
+    drop = {"script", "foreignObject", "image", "style", "metadata", "title", "desc", "a", "iframe", "audio", "video",
+            "defs", "clipPath", "mask", "filter", "symbol", "pattern", "linearGradient", "radialGradient"}
+    had_picture = any(el.tag.rsplit("}", 1)[-1] == "image" for el in root.iter())
+    for parent in list(root.iter()):
+        for ch in list(parent):
+            if ch.tag.rsplit("}", 1)[-1] in drop:
+                parent.remove(ch)
+    for el in root.iter():
+        for c in (el.get("class") or "").split():
+            if c in classes and el.get("fill") is None:
+                el.set("fill", classes[c])
+        for attr in list(el.attrib):
+            name = attr.rsplit("}", 1)[-1].lower()
+            if name.startswith("on") or (name == "href" and not el.get(attr, "").startswith("#")) \
+                    or name in ("clip-path", "mask", "filter"):
+                del el.attrib[attr]
+    out = ET.tostring(root, encoding="unicode")
+    if had_picture:                    # embedded photos are not drawings: kept out, the customer is told
+        out = "<!-- had-picture -->" + out
+    return out
 
 
 MAX_SVG_COLOURS = 3
@@ -212,7 +256,7 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
             spec.icon = "star"
     elif spec.content == "svg":
         try:
-            svg = clean_svg(data.get("svg", ""))
+            svg = clean_svg(data.get("svg", "")).replace("<!-- had-picture -->", "")
         except ValueError as e:
             errors.append(str(e))
     if svg:
@@ -248,6 +292,17 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
     kc = data.get("keychain") or {}
     spec.keychain = bool(kc.get("enabled", True)) and policy.keychain
     spec.keychain_side = kc.get("side") if kc.get("side") in ("top", "bottom", "left", "right") else "top"
+    # text under the base: a developer option, only when the shop switched it on (set by the server)
+    if (data.get("_features") or {}).get("bottom_text"):
+        lines = [ln.strip()[:20] for ln in str(data.get("bottom_text", "")).splitlines() if ln.strip()][:2]
+        spec.bottom_text = "\n".join(lines)
+        if spec.bottom_text:
+            allowed = shape_fonts(policy)
+            fid = data.get("bottom_font") if data.get("bottom_font") in allowed else (
+                spec.font_id or (allowed[0] if allowed else "gf:rubik-700"))
+            f = fonts().fonts.get(fid)
+            spec.bottom_font_path, spec.bottom_font_id = (str(f.path) if f else ""), fid
+            spec.bottom_color = pick("bottom", policy.default_legend)
     return spec, svg, errors
 
 
@@ -294,6 +349,7 @@ def preview(data: dict, policy_d: dict, pricing_d: dict, lib: list[dict]) -> dic
         return out
     res = _build(spec, svg, switches=bool(data.get("show_switch")))
     out["size"] = spec.size
+    out["scale_pct"] = getattr(res, "fitted_scale_pct", None)       # the design size that fits
     out["price"], out["price_lines"] = shape_price(spec.size, pricing_d)
     if res.errors or not res.parts:
         out["errors"] = [e.split(" / ")[0] for e in res.errors] or ["לא ניתן לבנות את הקליקר."]
@@ -309,7 +365,8 @@ def project_dict(spec, svg: str) -> dict:
     """What an order stores to rebuild the exact clicker later (Bambu export, admin)."""
     d = {k: getattr(spec, k) for k in ("shape", "size", "content", "with_text", "icon", "text", "scale_pct",
                                        "offset_x", "offset_y", "rotation", "plate_color", "content_color",
-                                       "body_color", "keychain", "keychain_side", "font_id", "layer_colors")}
+                                       "body_color", "keychain", "keychain_side", "font_id", "layer_colors",
+                                       "bottom_text", "bottom_font_id", "bottom_color")}
     return {"product": "shape", "spec": d, "font": spec.font_id, "svg": svg, "svg_layers": list(spec.svg_layers)}
 
 
@@ -318,6 +375,9 @@ def spec_from_project(project_d: dict):
 
     spec = ShapeSpec(**project_d["spec"])
     spec.svg_layers = list(project_d.get("svg_layers") or [])     # colour layers exactly as ordered
+    if spec.bottom_font_id:
+        bf = fonts().fonts.get(spec.bottom_font_id)
+        spec.bottom_font_path = str(bf.path) if bf else ""
     if project_d.get("font"):
         f = fonts().fonts.get(project_d["font"])
         spec.font_path = str(f.path) if f else ""
@@ -328,7 +388,7 @@ def summary(spec, policy: CustomerPolicy, lib: list[dict]) -> dict:
     from printyz_clicker.geometry.shape_clicker import SHAPES
     from printyz_clicker.geometry.symbols import SYMBOLS
 
-    shape_name = "מתאר העיצוב" if spec.shape == "outline" else SHAPES[spec.shape][0]
+    shape_name = "מותאמת אישית" if spec.shape == "outline" else SHAPES[spec.shape][0]
     if spec.content == "text":
         what = spec.text.replace("\n", " / ")
     elif spec.with_text and spec.text:
@@ -344,7 +404,7 @@ def summary(spec, policy: CustomerPolicy, lib: list[dict]) -> dict:
     else:
         what = "ללא עיצוב"
     return {"product": "shape", "text": what, "shape": shape_name, "size": spec.size, "content": spec.content,
-            "key_count": 1, "keychain": spec.keychain,
+            "key_count": 1, "keychain": spec.keychain, "bottom_text": spec.bottom_text,
             "colors": {"body": policy.color_name(spec.body_color), "cap": policy.color_name(spec.plate_color),
                        "legend": policy.color_name(spec.content_color)}}
 
@@ -478,8 +538,8 @@ def image_to_svg(data: bytes, invert: bool = False) -> dict:
 
 
 CHECK_SIZE = 30.0          # mm: the drawing is checked at a typical printed size
-MAX_PIECES = 40
-MIN_LINE = 0.8             # mm: thinner lines do not print reliably as a flush inlay
+MAX_PIECES = 80
+MIN_LINE = 0.3             # mm: thinner than this cannot be saved; 0.3-0.8 mm lines are thickened when built
 
 
 def check_drawing(svg: str) -> dict:
@@ -502,9 +562,8 @@ def check_drawing(svg: str) -> dict:
         raise ValueError(f"בציור יש {len(faces)} חלקים נפרדים – יותר מדי להדפסה (עד {MAX_PIECES}). "
                          "נסו ציור פשוט יותר או עם פחות פרטים.")
     tiny = [x for x in faces if x.area * k * k < 1.0]
-    if len(tiny) > 5:
-        raise ValueError(f"בציור יש {len(tiny)} נקודות קטנות מאוד שלא יודפסו. נסו תמונה נקייה יותר "
-                         "(רקע אחיד, בלי רעש) או ציור פשוט יותר.")
+    if tiny and len(tiny) == len(faces):
+        raise ValueError("הציור מורכב רק מנקודות קטנות מאוד שלא יודפסו. נסו ציור עם צורות גדולות יותר.")
     widths = []
     for x in faces:
         per = sum(e.length for e in x.edges())
@@ -512,16 +571,19 @@ def check_drawing(svg: str) -> dict:
             widths.append(2 * x.area / per * k)
     thin = min(widths) if widths else 0.0
     if thin < MIN_LINE:
-        raise ValueError(f"יש בציור קווים דקים מדי ({thin:.1f} מ\"מ בגודל הדפסה רגיל; צריך לפחות {MIN_LINE} מ\"מ). "
-                         "נסו ציור עם קווים עבים יותר, או הגדילו את העיצוב.")
+        raise ValueError(f"יש בציור קווים דקים מאוד ({thin:.1f} מ\"מ בגודל הדפסה רגיל) – דקים מדי גם לעיבוי אוטומטי. "
+                         "נסו ציור עם קווים עבים יותר.")
     return {"pieces": len(faces), "thinnest": round(thin, 2)}
 
 
 def check_svg_upload(svg: str, stock: list[tuple[str, str]]) -> dict:
     """An uploaded SVG: clean, printable, and its colours mapped to filaments (max MAX_SVG_COLOURS)."""
     svg = clean_svg(svg)
+    note = ""
+    if svg.startswith("<!-- had-picture -->"):
+        svg = svg[len("<!-- had-picture -->"):]
+        note = ("בקובץ יש גם תמונה רגילה (לא ציור וקטורי) – היא לא תודפס. "
+                "אם רוצים גם אותה, העלו אותה בנפרד ב'תמונה'.")
     check_drawing(svg)
     layers = svg_color_layers(svg, stock)
-    for _, t in layers if len(layers) > 1 else []:
-        check_drawing(t)
-    return {"svg": svg, "colors": [h for h, _ in layers] if len(layers) > 1 else []}
+    return {"svg": svg, "colors": [h for h, _ in layers] if len(layers) > 1 else [], "note": note}

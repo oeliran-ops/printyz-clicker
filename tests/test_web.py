@@ -553,3 +553,54 @@ def test_custom_shape_never_lets_the_design_out():
     cap = next(p for p in res.parts if p.role == "cap").solid.bounding_box()
     leg = next(p for p in res.parts if p.role == "legend").solid.bounding_box()
     assert leg.min.X > cap.min.X and leg.max.X < cap.max.X and leg.min.Y > cap.min.Y and leg.max.Y < cap.max.Y
+
+
+ILLUSTRATOR = '''<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100">
+<style type="text/css">.st0{fill:#E30613;}.st1{fill:#FFFFFF;}</style>
+<defs><clipPath id="c"><rect width="10" height="10"/></clipPath></defs>
+<g transform="translate(50,50)"><circle class="st0" cx="0" cy="0" r="45"/></g>
+<g transform="translate(20,40)"><rect class="st1" width="60" height="20"/></g>
+<image width="10" height="10" xlink:href="data:image/png;base64,AAAA"/>
+</svg>'''
+
+
+def test_design_program_svg_is_cleaned_not_refused(client):
+    r = client.post("/api/shape/svg", json={"svg": ILLUSTRATOR})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert len(d["colors"]) == 2 and "תמונה" in d["note"]                  # picture inside: told, not printed
+    assert "DOCTYPE" not in d["svg"] and "<image" not in d["svg"] and "<script" not in d["svg"]
+
+
+def test_svg_transforms_are_applied(tmp_path):
+    from printyz_clicker.geometry.symbols import svg_sketch
+
+    f = tmp_path / "t.svg"
+    f.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 20">'
+                 '<g transform="translate(0,0)"><rect width="10" height="10"/></g>'
+                 '<g transform="translate(80,0)"><rect width="10" height="10"/></g></svg>')
+    sk, _ = svg_sketch(str(f), normalise=False)
+    bb = sk.bounding_box()
+    assert len(sk.faces()) == 2 and abs(bb.size.X - 90) < 0.5               # not piled up at the origin
+
+
+def test_design_never_leaves_the_shape(client):
+    r = client.post("/api/shape/preview", json=SHAPE | {"content": "text", "text": "Printyz", "font": "gf:rubik-700",
+                                                        "scale_pct": 150, "shape": "circle", "size": 40}).json()
+    assert r["errors"] == [] and r["scale_pct"] < 150                        # shrunk to what fits
+    assert not any("נחתך" in w or "יוצא" in w for w in r["warnings"])
+
+
+def test_bottom_text_is_a_developer_option(client):
+    design = SHAPE | {"bottom_text": "Printyz", "colors": {}}
+    off = client.post("/api/shape/preview", json=design).json()
+    assert not any(p["role"] == "base_text" for p in off["parts"])            # switched off: ignored
+    client.app.state.db.put("shape_features", {"bottom_text": True})
+    try:
+        on = client.post("/api/shape/preview", json=design).json()
+        assert on["errors"] == [] and any(p["role"] == "base_text" for p in on["parts"])
+        assert client.get("/api/shape/config").json()["features"]["bottom_text"] is True
+    finally:
+        client.app.state.db.put("shape_features", {})
