@@ -192,9 +192,10 @@ DEFAULT_PROFILE = MechanicalProfile()
 class ShapeClickerSpec:
     """Shape clicker: a cup-shaped base and a button in the same shape that slides into it."""
 
-    wall: float = 2.0     # VERIFY: cup wall thickness around the button
+    wall: float = 2.0     # owner choice (reference measures 2.6): cup wall thickness around the button
     gap: float = 0.5      # VERIFY: clearance between the button and the cup wall (each side)
-    press_margin: float = 1.0   # VERIFY: button top stays this far above the cup rim at full press
+    shell: float = 1.4          # MEASURED on the reference Bambu clicker button: button side wall
+    skirt_depth: float = 5.0    # VERIFY: how deep the button's walls reach into the cup at rest
 
 
 SHAPE_CLICKER = ShapeClickerSpec()

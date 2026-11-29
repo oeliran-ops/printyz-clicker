@@ -83,8 +83,10 @@ def test_button_slides_into_the_cup_and_presses_freely(fonts):
     base, button = _part(res, "body").solid, _part(res, "cap").solid
     bb, cb = base.bounding_box(), button.bounding_box()
     assert cb.min.Z < bb.max.Z - 3                                     # really inside the cup
+    assert bb.size.Z <= res.mech.body.height + 1e-3                   # base no higher than the regular body
     travel = res.mech.switch.travel
-    assert cb.max.Z - travel >= bb.max.Z + SHAPE_CLICKER.press_margin - 1e-3
+    assert cb.max.Z - travel > bb.max.Z + 1                            # pressed, the button still stands out
+    assert cb.min.Z - travel > bb.min.Z + res.mech.body.floor          # and never reaches the cup floor
     for d in (0.0, travel):
         inter = base & (Pos(0, 0, -d) * button)
         assert inter is None or sum(x.volume for x in inter.solids()) < 1e-3

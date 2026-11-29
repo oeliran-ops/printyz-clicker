@@ -1,10 +1,11 @@
 """Shape clicker: one switch in a cup-shaped base, and a button in the same shape that slides into it.
 
-Base: the chosen shape, hollow from the switch plate up (a cup). Below the cup floor it is the
-regular, print-tested one-key body (switch pocket, plate hole 13.90, clip notches) - unchanged.
-Button: the same shape, smaller by the cup wall + clearance, so it is guided by the cup walls and
-presses evenly even at its edges. Inside it is exactly the regular keycap (stem socket, room for
-the switch top), so the switch travel and fit are the tested ones. The design sits flush in the top.
+Base: a cup in the chosen shape, exactly as high as the regular body (17.64 mm). The switch sits
+on the regular, print-tested one-key body standing in the middle (switch pocket, plate hole 13.90,
+clip notches - unchanged up to its plate).
+Button: the same shape, smaller by the cup wall + clearance: a hollow shell whose walls reach down
+into the cup (guided, presses evenly even at its edges) with the regular keycap inside, shortened
+to the minimum the stem allows (same socket, same position). The design sits flush in the top.
 
 Local cap frame (same convention as keycaps, so print_layout flips it face-down correctly):
 skirt bottom at z = 0, top face at z = style.height.
@@ -21,7 +22,7 @@ from build123d import (
     Align, Box, Circle, Ellipse, Pos, Rectangle, RectangleRounded, RegularPolygon, Rot, Sketch, Text, extrude,
 )
 
-from ..config.mechanical import KEYCAP_STYLES, SHAPE_CLICKER
+from ..config.mechanical import KEYCAP_STYLES, SHAPE_CLICKER, min_keycap_height
 from ..model.project import Project
 from .lettering import merged_outline, min_detail_mm, safe_offset
 from .symbols import _poly, _star_pts, heart, symbol_sketch
@@ -331,10 +332,13 @@ def plate_outline(spec: ShapeSpec) -> tuple[Sketch, list[str]]:
     return shape_outline(spec.shape, size), warn
 
 
-def shape_cap(spec: ShapeSpec, style=None, outline: Sketch | None = None, keycap=None):
-    """(button solid, inlay solid or None, warnings) in the keycap-local frame. `outline` is the BASE
-    outline; the button is that shape minus the cup wall and clearance. `keycap` is the regular blank
-    keycap (local frame) whose inside - stem socket and switch clearance - the button keeps."""
+def shape_cap(spec: ShapeSpec, style=None, outline: Sketch | None = None, keycap=None,
+              skirt_z: float | None = None, keepout_z: float | None = None):
+    """(button solid, inlay solid or None, warnings) in the keycap-local frame (z=0 = the keycap core's
+    skirt bottom). `outline` is the BASE outline; the button is that shape minus the cup wall and gap.
+    `keycap` is the regular blank keycap (local frame) used as the core. `skirt_z` is where the shell's
+    walls end (local z, below 0 = deeper into the cup); over the switch body they stop at `keepout_z`
+    so the button never touches the body when pressed."""
     style = style or KEYCAP_STYLES["standard"]
     if outline is None:
         outline, pre_warn = plate_outline(spec)
@@ -344,18 +348,21 @@ def shape_cap(spec: ShapeSpec, style=None, outline: Sketch | None = None, keycap
     need = Sketch() + RectangleRounded(style.bottom_width + 0.4, style.bottom_width + 0.4, style.corner_radius)
     if btn is None or sum(f.area for f in (need - btn).faces()) > 0.5:
         raise ValueError("הצורה קטנה מדי למתג — הגדילו אותה. / shape too small for the switch.")
-    h = style.height
-    button = extrude(btn, h)
+    inner = inset(btn, SHAPE_CLICKER.shell)
+    if inner is None:
+        raise ValueError("הצורה קטנה מדי. / shape too small.")
     if keycap is None:
         from .keycap import keycap_body
 
         keycap = keycap_body(style)
-    # the regular keycap's inside, a little generous at the corners: the keycap added back restores
-    # its own walls and stem, so the button's underside is exactly the tested keycap's underside
-    void_w = style.bottom_width - 2 * style.wall
-    void = Pos(0, 0, -0.01) * extrude(Sketch() + Rectangle(void_w, void_w), h - style.top_thickness + 0.01,
-                                       taper=style.taper_deg)
-    button = (button - void) + keycap
+    h = style.height
+    z_low = 0.0 if skirt_z is None else min(0.0, skirt_z)
+    button = Pos(0, 0, z_low) * extrude(btn, h - z_low)
+    button = button - Pos(0, 0, z_low - 1) * extrude(inner, h - style.top_thickness - z_low + 1)
+    if keepout_z is not None and keepout_z > z_low:
+        foot = Sketch() + RectangleRounded(BODY_FOOTPRINT, BODY_FOOTPRINT, 3.0)
+        button = button - Pos(0, 0, z_low - 1) * extrude(foot, keepout_z - z_low + 1)
+    button = button + keycap
     content, warnings = place_content(spec, btn)
     warnings = pre_warn + warnings
     inlay = None
@@ -379,6 +386,8 @@ def shape_project(spec: ShapeSpec) -> Project:
     p.keychain.side = spec.keychain_side if spec.keychain_side in ("top", "bottom", "left", "right") else "top"
     p.colors.body, p.colors.cap, p.colors.legend = spec.body_color, spec.plate_color, spec.content_color
     p.keycap_style = "standard"
+    st = KEYCAP_STYLES["standard"]
+    p.keycap_height = min_keycap_height(st) + st.stem_offset      # as low as the stem allows
     return p
 
 
@@ -439,11 +448,17 @@ def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
     dx, dy, dz = (bb_w.min.X - bb_cap.min.X, bb_w.min.Y - bb_cap.min.Y, bb_w.min.Z - bb_cap.min.Z)
     try:
         outline, pre_warn = plate_outline(spec)
-        plate, inlay, warns = shape_cap(spec, res.style, outline, cap_part.local)
         body_part = next(pt for pt in res.parts if pt.role == "body")
-        # the rim: the button slides into the cup and, pressed fully, still stands press_margin above it
-        rim = dz + res.style.height - res.mech.switch.travel - SHAPE_CLICKER.press_margin
-        base = shaped_base(spec, outline, body_part.solid, res.mech.body, dx, dy, rim)
+        bb_body = body_part.solid.bounding_box()
+        rim = bb_body.max.Z                                  # the base is as high as the regular body
+        mech = res.mech
+        # the shell reaches skirt_depth into the cup; over the switch body it stays high enough that a
+        # full press keeps min_press_clearance above the body's top (the switch plate)
+        skirt_world = rim - SHAPE_CLICKER.skirt_depth
+        keepout_world = bb_body.min.Z + mech.body.plate_top_z + mech.switch.travel + mech.min_press_clearance
+        plate, inlay, warns = shape_cap(spec, res.style, outline, cap_part.local,
+                                        skirt_z=skirt_world - dz, keepout_z=keepout_world - dz)
+        base = shaped_base(spec, outline, body_part.solid, mech.body, dx, dy, rim)
     except ValueError as e:
         res.errors.append(str(e))
         return res
