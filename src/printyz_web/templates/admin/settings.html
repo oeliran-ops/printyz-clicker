@@ -86,6 +86,13 @@
   {% endfor %}
 </fieldset>
 
+<fieldset><legend>תשלום בביט</legend>
+  <label>מספר הטלפון לתשלום בביט <input type="text" name="pay_bit_phone" value="{{ payment.get('bit_phone', '') }}" placeholder="05X-XXXXXXX" dir="ltr"></label>
+  <label>קישור תשלום בביט (אם יש לך קישור קבוע לביט עסקי – לא חובה) <input type="url" name="pay_bit_link" value="{{ payment.get('bit_link', '') }}" placeholder="https://..." dir="ltr"></label>
+  <label>הערה ללקוח בדף התשלום (לא חובה) <input type="text" name="pay_note" value="{{ payment.get('note', '') }}" placeholder="לדוגמה: אחרי התשלום שלחו צילום מסך בוואטסאפ"></label>
+  <p class="muted small">אחרי שאתה מאשר הזמנה, הלקוח רואה בדף המעקב ובמייל את הסכום, מספר הביט ומספר ההזמנה לציון בהערה. קישור שתדביק באישור ההזמנה עצמה גובר על ההגדרה כאן.</p>
+</fieldset>
+
 <fieldset><legend>פרטי קשר באתר</legend>
   {% for k, lab in (('phone','טלפון'),('whatsapp','וואטסאפ (972…)'),('email','אימייל'),('instagram','קישור אינסטגרם'),('facebook','קישור פייסבוק')) %}
   <label>{{ lab }} <input type="text" name="contact_{{ k }}" value="{{ contact.get(k, '') }}"></label>

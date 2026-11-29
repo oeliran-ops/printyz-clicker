@@ -57,7 +57,7 @@ document.querySelectorAll("a.saveas").forEach((a) => a.addEventListener("click",
 <form class="adm-form" method="post">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <label>מחיר סופי (₪) <input type="number" step="0.5" min="0" name="final_price" value="{{ '%g' % o.price }}"></label>
-  <label>קישור לתשלום (Bit / PayBox / אחר) <input type="url" name="payment_link" placeholder="https://..."></label>
+  <label>קישור לתשלום (לא חובה – אם ריק, הלקוח מקבל את פרטי הביט מההגדרות) <input type="url" name="payment_link" placeholder="https://..."></label>
   <label>הערה ללקוח (לא חובה) <textarea name="admin_note" rows="2"></textarea></label>
   <div class="row">{{ act('approve', 'אישור ושליחת קישור תשלום', 'primary') }} {{ act('reject', 'דחייה') }}</div>
 </form>

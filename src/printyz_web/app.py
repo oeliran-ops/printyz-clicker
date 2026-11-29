@@ -69,6 +69,36 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
     pool = workers
 
     app = FastAPI(title=s.site_name, docs_url=None, redoc_url=None)
+    import hashlib
+    from urllib.parse import urlparse
+
+    SKIP = ("/static", "/api", "/admin", "/thumbs", "/fonts", "/uploads", "/favicon")
+    BOTS = ("bot", "crawl", "spider", "slurp", "preview", "facebookexternalhit", "whatsapp", "curl", "python")
+    own_host = urlparse(s.base_url).hostname or ""
+    db.prune_visits(time.strftime("%Y-%m-%d", time.localtime(time.time() - 400 * 86400)))
+
+    @app.middleware("http")
+    async def count_visits(request: Request, call_next):
+        """Anonymous statistics: one row per page view. The visitor id is a hash of IP + browser with a
+        salt that changes every day, so nobody can be followed across days and no IP is stored."""
+        response = await call_next(request)
+        try:
+            path = request.url.path
+            ua = request.headers.get("user-agent", "")
+            if (request.method == "GET" and response.status_code == 200 and not path.startswith(SKIP)
+                    and "text/html" in response.headers.get("content-type", "")
+                    and not any(b in ua.lower() for b in BOTS)
+                    and not request.session.get("admin")):          # the owner's own visits are not counted
+                day = time.strftime("%Y-%m-%d")
+                ip = request.client.host if request.client else ""
+                vid = hashlib.sha256(f"{s.secret_key}|{day}|{ip}|{ua}".encode()).hexdigest()[:16]
+                ref = urlparse(request.headers.get("referer", "")).hostname or ""
+                ref = "" if ref.endswith(own_host) else ref.removeprefix("www.")
+                db.add_visit(day, path, vid, ref, "Mobi" in ua)
+        except Exception:  # noqa: BLE001 - statistics must never break a page
+            pass
+        return response
+
     app.add_middleware(SessionMiddleware, secret_key=s.secret_key, same_site="lax", https_only=s.base_url.startswith("https"))
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     tpl = Jinja2Templates(directory=HERE / "templates")
@@ -127,7 +157,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         o = db.order_by_token(token)
         if not o:
             raise HTTPException(404)
-        return page(request, "order_track.html", o=o)
+        return page(request, "order_track.html", o=o, payment=db.get("payment", {}))
 
     @app.get("/uploads/{name}")
     def upload(name: str):
@@ -302,6 +332,13 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         require_admin(request)
         return admin_page(request, "admin/orders.html", orders=db.orders(status), status=status)
 
+    @app.get("/admin/stats", response_class=HTMLResponse)
+    def admin_stats(request: Request, days: int = 30):
+        require_admin(request)
+        days = max(1, min(365, days))
+        since = time.strftime("%Y-%m-%d", time.localtime(time.time() - (days - 1) * 86400))
+        return admin_page(request, "admin/stats.html", st=db.stats(since), days=days)
+
     @app.get("/admin/orders/{oid}", response_class=HTMLResponse)
     def admin_order(request: Request, oid: int):
         require_admin(request)
@@ -347,8 +384,11 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         st = o["status"]
         name, txt = o["name"], o["summary"].get("text", "")
         if st == "approved":
+            pay = db.get("payment", {})
+            how = (o["payment_link"] or
+                   (f"בביט למספר {pay['bit_phone']} (בהערה: {o['ref']})" if pay.get("bit_phone") else "פרטים בדף המעקב"))
             return (f"שלום {name}, ההזמנה שלך {o['ref']} (קליקר \"{txt}\") אושרה ✅\n"
-                    f"לתשלום ₪{(o['final_price'] or o['price']):g}: {o['payment_link'] or 'פרטים במייל'}\nמעקב: {track}")
+                    f"לתשלום ₪{(o['final_price'] or o['price']):g}: {how}\nמעקב: {track}")
         if st == "in_production":
             return (f"שלום {name}, התשלום התקבל והקליקר שלך בייצור 🛠\n"
                     f"צפוי להיות מוכן בעוד כ־{o['ready_days'] or '?'} ימים.\nמעקב: {track}")
@@ -391,7 +431,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
             f["admin_note"] = admin_note[:1000]
         if action == "approve":
             f["final_price"] = float(final_price) if final_price else o["price"]
-            f["payment_link"] = payment_link.strip()[:500]
+            f["payment_link"] = payment_link.strip()[:500] or db.get("payment", {}).get("bit_link", "")
             o = db.update_order(oid, status="approved", note="אושרה", **f)
         elif action == "reject":
             o = db.update_order(oid, status="rejected", note=admin_note or "נדחתה", **f)
@@ -418,7 +458,8 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
 
         return admin_page(request, "admin/settings.html", pol=policy(), pr=PricingRules.from_dict(pricing()),
                           palette=STANDARD_PALETTE, mail=notify.email_status(s),
-                          contact=db.get("contact", {}), fonts=engine.fonts().customer_fonts())
+                          contact=db.get("contact", {}), fonts=engine.fonts().customer_fonts(),
+                          payment=db.get("payment", {}))
 
     @app.post("/admin/test-email")
     async def admin_test_email(request: Request, csrf: str = Form("")):
@@ -488,8 +529,9 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         db.put("policy", pol.to_dict())
         pr = PricingRules.from_dict({k: form.get(f"price_{k}", v) for k, v in PricingRules().to_dict().items()})
         db.put("pricing", pr.to_dict())
-        db.put("contact", {k: form.get(f"contact_{k}", "")[:200] for k in
+        db.put("contact", {k: form.get(f"contact_{k}", "")[:2000 if k == "about" else 200] for k in
                            ("phone", "whatsapp", "email", "instagram", "facebook", "about")})
+        db.put("payment", {k: form.get(f"pay_{k}", "").strip()[:300] for k in ("bit_phone", "bit_link", "note")})
         return RedirectResponse("/admin/settings?saved=1", 303)
 
     # ---- gallery ------------------------------------------------------------------------------

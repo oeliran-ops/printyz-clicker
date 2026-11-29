@@ -9,8 +9,16 @@
     <p><strong>קליקר:</strong> "{{ o.summary.text }}" · {{ o.summary.key_count }} מקשים</p>
     <p><strong>צבעים:</strong> גוף {{ o.summary.colors.body }} · כובעים {{ o.summary.colors.cap }} · אותיות {{ o.summary.colors.legend }}</p>
     <p><strong>מחיר:</strong> ₪{{ '%g' % (o.final_price or o.price) }}</p>
-    {% if o.status == 'approved' and o.payment_link %}
-      <p><a class="btn primary" href="{{ o.payment_link }}" rel="noopener">מעבר לתשלום</a></p>
+    {% if o.status == 'approved' %}
+      <div class="paybox">
+        <h2>תשלום</h2>
+        <p>סכום לתשלום: <strong>₪{{ '%g' % (o.final_price or o.price) }}</strong></p>
+        {% if o.payment_link %}<p><a class="btn primary" href="{{ o.payment_link }}" rel="noopener">תשלום בביט</a></p>{% endif %}
+        {% if payment.bit_phone %}<p>{% if o.payment_link %}או בהעברה {% endif %}בביט למספר <strong dir="ltr">{{ payment.bit_phone }}</strong>.
+          בהערה לתשלום כתבו את מספר ההזמנה: <strong dir="ltr">{{ o.ref }}</strong></p>{% endif %}
+        {% if payment.note %}<p class="muted">{{ payment.note }}</p>{% endif %}
+        <p class="muted small">אחרי שנקבל את התשלום נעדכן כאן ובמייל שהקליקר בייצור.</p>
+      </div>
     {% endif %}
     {% if o.status == 'in_production' and o.ready_days %}<p>צפוי להיות מוכן בעוד כ־{{ o.ready_days }} ימים.</p>{% endif %}
     {% if o.admin_note and o.status in ('rejected','approved') %}<p class="muted">{{ o.admin_note }}</p>{% endif %}

@@ -320,3 +320,37 @@ def test_website_fonts_are_curated(client):
     r = client.post("/api/preview", json=DESIGN | {"text": "PRINTYZ"[:5], "font": next(
         f["id"] for f in client.get("/api/config").json()["fonts"] if f["family"] == "Sniglet")}).json()
     assert r["errors"] == []
+
+
+def test_visit_statistics_are_anonymous(client):
+    c2 = TestClient(client.app)
+    for _ in range(3):
+        c2.get("/", headers={"user-agent": "Mozilla/5.0 (iPhone) Mobile", "referer": "https://www.instagram.com/p/x"})
+    c2.get("/clicker", headers={"user-agent": "Mozilla/5.0 (iPhone) Mobile"})
+    c2.get("/", headers={"user-agent": "Googlebot/2.1"})                       # bots are not counted
+    import time as _t
+    st = client.app.state.db.stats(_t.strftime("%Y-%m-%d"))
+    assert st["views"] >= 4 and st["designers"] >= 1 and st["mobile"] >= 1
+    assert any(r["ref"] == "instagram.com" for r in st["refs"])
+    with client.app.state.db.conn() as c:
+        cols = [r[1] for r in c.execute("PRAGMA table_info(visits)")]
+        assert "ip" not in cols and all(len(r[0]) == 16 for r in c.execute("SELECT visitor FROM visits"))
+    login(client)
+    assert "סטטיסטיקת כניסות" in client.get("/admin/stats").text
+
+
+def test_bit_payment_details_reach_the_customer(client):
+    csrf, _ = login(client)
+    page = client.get("/admin/settings").text
+    names = re.findall(r'name="color_name" value="([^"]*)"', page)
+    hexes = re.findall(r'name="color_hex" value="([^"]*)"', page)
+    data = {"csrf": csrf, "max_keys": "10", "keychain": "on", "symbols_allowed": "on", "color_name": names,
+            "color_hex": hexes, "color_stock": [str(i) for i in range(len(names))], "pay_bit_phone": "050-1112223"}
+    client.post("/admin/settings", data=data)
+    r = client.post("/api/orders", json={"design": DESIGN, "customer": CUSTOMER})
+    o = client.app.state.db.order_by_token(r.json()["track_url"].rsplit("/", 1)[1])
+    notify.OUTBOX.clear()
+    client.post(f"/admin/orders/{o['id']}", data={"action": "approve", "csrf": csrf})
+    track = client.get(r.json()["track_url"]).text
+    assert "050-1112223" in track and o["ref"] in track and "תשלום" in track
+    assert "050-1112223" in notify.OUTBOX[-1]["body"]

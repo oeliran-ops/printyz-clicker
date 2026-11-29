@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS posts (
   title TEXT NOT NULL, body TEXT DEFAULT '', visible INTEGER NOT NULL DEFAULT 1, created REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS visits (
+  day TEXT NOT NULL, path TEXT NOT NULL, visitor TEXT NOT NULL, ref TEXT DEFAULT '', mobile INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS visits_day ON visits(day);
 """
 
 STATUSES = {
@@ -183,6 +187,44 @@ class DB:
     def delete_post(self, pid: int) -> None:
         with self.conn() as c:
             c.execute("DELETE FROM posts WHERE id=?", (pid,))
+
+
+class _Stats:
+    """Anonymous page-view statistics (no cookies, no IP addresses stored)."""
+
+    def add_visit(self, day: str, path: str, visitor: str, ref: str, mobile: bool) -> None:
+        with self.conn() as c:
+            c.execute("INSERT INTO visits(day,path,visitor,ref,mobile) VALUES(?,?,?,?,?)",
+                      (day, path[:120], visitor, ref[:120], int(mobile)))
+
+    def stats(self, since: str) -> dict:
+        with self.conn() as c:
+            q = lambda sql: [dict(r) for r in c.execute(sql, (since,)).fetchall()]   # noqa: E731
+            days = q("SELECT day, COUNT(*) AS views, COUNT(DISTINCT visitor) AS visitors FROM visits "
+                     "WHERE day>=? GROUP BY day ORDER BY day")
+            pages = q("SELECT path, COUNT(*) AS views, COUNT(DISTINCT visitor) AS visitors FROM visits "
+                      "WHERE day>=? GROUP BY path ORDER BY views DESC LIMIT 12")
+            refs = q("SELECT ref, COUNT(DISTINCT visitor) AS visitors FROM visits WHERE day>=? AND ref<>'' "
+                     "GROUP BY ref ORDER BY visitors DESC LIMIT 10")
+            dev = q("SELECT mobile, COUNT(DISTINCT visitor||day) AS visitors FROM visits WHERE day>=? GROUP BY mobile")
+            tot = c.execute("SELECT COUNT(*), COUNT(DISTINCT visitor||day) FROM visits WHERE day>=?", (since,)).fetchone()
+            designers = c.execute("SELECT COUNT(DISTINCT visitor||day) FROM visits WHERE day>=? AND path='/clicker'",
+                                  (since,)).fetchone()[0]
+            import time as _t
+            ts = _t.mktime(_t.strptime(since, "%Y-%m-%d"))
+            orders = c.execute("SELECT COUNT(*) FROM orders WHERE created>=?", (ts,)).fetchone()[0]
+        return {"days": days, "pages": pages, "refs": refs, "views": tot[0], "visitors": tot[1],
+                "mobile": next((d["visitors"] for d in dev if d["mobile"]), 0),
+                "desktop": next((d["visitors"] for d in dev if not d["mobile"]), 0),
+                "designers": designers, "orders": orders}
+
+    def prune_visits(self, before: str) -> None:
+        with self.conn() as c:
+            c.execute("DELETE FROM visits WHERE day<?", (before,))
+
+
+for _n in ("add_visit", "stats", "prune_visits"):
+    setattr(DB, _n, getattr(_Stats, _n))
 
 
 def _order_row(r) -> dict | None:
