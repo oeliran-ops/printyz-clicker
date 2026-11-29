@@ -82,6 +82,9 @@ async function requestPreview() {
     if (my !== seq) return;
     showMessages(data.errors, data.warnings);
     if (data.parts.length) viewer.showParts(data.parts);
+    if (data.size && data.size !== state.size) {        // the server raised it to the shape's minimum
+      state.size = data.size; $("#size").value = $("#size-n").value = data.size; renderBands(); saveDesign();
+    }
     $("#price").textContent = data.errors.length ? "—" : `₪${data.price}`;
     $("#price-lines").innerHTML = (data.price_lines || []).map(([l, a]) => `<div>${l}: ₪${a}</div>`).join("") +
       `<div><strong>סה״כ: ₪${data.price}</strong></div>`;
@@ -131,7 +134,7 @@ function renderShapes() {
     for (const s of g.items) {
       const b = el("button", { class: "opt", type: "button", "aria-pressed": String(s.id === state.shape), title: s.name },
         [el("span", { html: s.svg }), s.name]);
-      b.addEventListener("click", () => { state.shape = s.id; renderShapes(); outlineMode(); baseNote(); update(); });
+      b.addEventListener("click", () => { state.shape = s.id; renderShapes(); outlineMode(); applyMinSize(); update(); });
       grid.append(b);
     }
     box.append(el("h3", { class: "sub" }, g.name), grid);
@@ -145,13 +148,22 @@ function outlineMode() {
   $("#outline-note").hidden = !ol;
 }
 
+// every shape has a minimum size that holds the switch (the server enforces the same rule)
+function minSize() {
+  const s = cfg.shapes.find((x) => x.id === state.shape);
+  return s ? Math.max(cfg.min_size, s.full) : cfg.min_size;
+}
+function applyMinSize() {
+  const lo = minSize();
+  $("#size").min = $("#size-n").min = lo;
+  if (state.size < lo) { state.size = lo; $("#size").value = $("#size-n").value = lo; }
+  renderBands();
+}
 function baseNote() {
   const s = cfg.shapes.find((x) => x.id === state.shape);
-  const n = $("#base-note");
-  if (!s) { n.textContent = "בצורת מתאר הבסיס עוקב אחרי העיצוב ומקיף גם את המתג."; return; }
-  n.textContent = state.size >= s.full
-    ? `הבסיס יהיה בדיוק בצורת ה${s.name}.`
-    : `ב${s.name} הבסיס מקבל את הצורה המלאה מ־${s.full} מ״מ. בגודל קטן יותר פינות הגוף שמחזיק את המתג יבלטו מעט מהצורה.`;
+  $("#base-note").textContent = s
+    ? `ה${s.name} מתחיל מ־${minSize()} מ״מ, כדי שהמתג ייכנס בתוכו. הבסיס הוא "כוס" באותה צורה, והכפתור נכנס לתוכה.`
+    : "בצורת מתאר הבסיס והכפתור עוקבים אחרי העיצוב.";
 }
 
 function renderBands() {
@@ -260,6 +272,7 @@ async function init() {
 
   renderShapes(); outlineMode();
   slider("size", "size", () => { renderBands(); setMoveRange(); });
+  applyMinSize();
   renderBands();
   const kinds = Object.keys(KINDS).filter((k) => k !== "icon" || cfg.icons.length);
   optionGroup($("#content-kind"), kinds, state.content, (k) => { state.content = k; renderContent(); update(); }, (k) => KINDS[k]);

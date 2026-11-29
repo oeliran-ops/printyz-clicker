@@ -186,3 +186,15 @@ def min_keycap_height(style: KeycapStyle) -> float:
 
 
 DEFAULT_PROFILE = MechanicalProfile()
+
+
+@dataclass(frozen=True)
+class ShapeClickerSpec:
+    """Shape clicker: a cup-shaped base and a button in the same shape that slides into it."""
+
+    wall: float = 2.0     # VERIFY: cup wall thickness around the button
+    gap: float = 0.5      # VERIFY: clearance between the button and the cup wall (each side)
+    press_margin: float = 1.0   # VERIFY: button top stays this far above the cup rim at full press
+
+
+SHAPE_CLICKER = ShapeClickerSpec()

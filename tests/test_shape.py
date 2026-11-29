@@ -5,8 +5,9 @@ import pytest
 pytest.importorskip("build123d")
 
 from printyz_clicker.geometry.builder import print_layout  # noqa: E402
+from printyz_clicker.config.mechanical import SHAPE_CLICKER  # noqa: E402
 from printyz_clicker.geometry.shape_clicker import (  # noqa: E402
-    SHAPES, ShapeSpec, build_shape_clicker, shape_cap,
+    SHAPES, ShapeSpec, build_shape_clicker, full_base_size, shape_cap,
 )
 from printyz_clicker.validation.checks import validate  # noqa: E402
 from printyz_web import engine  # noqa: E402
@@ -34,12 +35,23 @@ def test_every_shape_builds_valid_parts(shape, fonts):
     assert {p.role for p in res.parts} >= {"body", "cap", "legend"}
 
 
-def test_size_changes_real_plate(fonts):
-    small = _part(build_shape_clicker(ShapeSpec(shape="circle", size=25, content="none"), fonts), "cap")
-    big = _part(build_shape_clicker(ShapeSpec(shape="circle", size=60, content="none"), fonts), "cap")
-    assert big.local.volume > 4 * small.local.volume
-    bb = big.local.bounding_box()
-    assert abs(bb.size.X - 60) < 0.5 and abs(bb.size.Y - 60) < 0.5
+WALL_GAP = SHAPE_CLICKER.wall + SHAPE_CLICKER.gap
+
+
+def test_size_changes_real_geometry(fonts):
+    small = build_shape_clicker(ShapeSpec(shape="circle", size=40, content="none"), fonts)
+    big = build_shape_clicker(ShapeSpec(shape="circle", size=65, content="none"), fonts)
+    assert _part(big, "cap").local.volume > 2 * _part(small, "cap").local.volume
+    base, button = _part(big, "body").solid.bounding_box(), _part(big, "cap").local.bounding_box()
+    assert abs(base.size.X - 65) < 0.5                                 # the base is the chosen size
+    assert abs(button.size.X - (65 - 2 * WALL_GAP)) < 0.5               # the button fits inside the cup
+
+
+def test_too_small_is_raised_to_the_shape_minimum(fonts):
+    res = build_shape_clicker(ShapeSpec(shape="star", size=25, content="none", keychain=False), fonts)
+    assert res.ok
+    assert abs(_part(res, "body").solid.bounding_box().size.X - full_base_size("star")) < 1.0
+    assert any("הוגדל" in w for w in res.warnings)                    # never silently
 
 
 def test_size_is_clamped_to_range(fonts):
@@ -55,11 +67,27 @@ def test_inlay_is_flush_and_removed_from_plate(fonts):
     assert plate.volume < plain.volume - 0.9 * inlay.volume                         # pocket really cut
 
 
-def test_switch_socket_is_cut_from_underside():
-    plate, _, _ = shape_cap(ShapeSpec(shape="circle", size=30, content="none"))
-    bb = plate.bounding_box()
-    full = 3.14159 * 15 ** 2 * bb.size.Z
-    assert plate.volume < full - 5      # the MX cross socket removed real material
+def test_button_keeps_the_regular_keycap_inside():
+    button, _, _ = shape_cap(ShapeSpec(shape="circle", size=40, content="none"))
+    bb = button.bounding_box()
+    r = (40 - 2 * WALL_GAP) / 2
+    assert button.volume < 3.14159 * r ** 2 * bb.size.Z - 1000   # hollow underneath like a keycap
+    assert abs(bb.min.Z) < 1e-3                                   # skirt bottom at z=0 (keycap frame)
+
+
+def test_button_slides_into_the_cup_and_presses_freely(fonts):
+    """At rest the button sits inside the cup; pressed fully it touches nothing and stays above the rim."""
+    from build123d import Pos
+
+    res = build_shape_clicker(ShapeSpec(shape="heart", size=50, content="none", keychain=False), fonts)
+    base, button = _part(res, "body").solid, _part(res, "cap").solid
+    bb, cb = base.bounding_box(), button.bounding_box()
+    assert cb.min.Z < bb.max.Z - 3                                     # really inside the cup
+    travel = res.mech.switch.travel
+    assert cb.max.Z - travel >= bb.max.Z + SHAPE_CLICKER.press_margin - 1e-3
+    for d in (0.0, travel):
+        inter = base & (Pos(0, 0, -d) * button)
+        assert inter is None or sum(x.volume for x in inter.solids()) < 1e-3
 
 
 def test_rotation_and_offset_move_content():
@@ -70,13 +98,15 @@ def test_rotation_and_offset_move_content():
 
 def test_outline_follows_multiline_text(fonts, font_path):
     res = build_shape_clicker(ShapeSpec(shape="outline", size=45, content="text", text="שנה\nטובה",
-                                        font_path=font_path), fonts)
+                                        font_path=font_path, keychain=False), fonts)
     assert res.ok, res.errors
     assert validate(res).passed
     assert not any("outline failed" in w for w in res.warnings)
     cap = _part(res, "cap").local
     bb = cap.bounding_box()
-    assert max(bb.size.X, bb.size.Y) == pytest.approx(45, abs=1.0)
+    assert max(bb.size.X, bb.size.Y) == pytest.approx(45 - 2 * WALL_GAP, abs=1.0)      # button
+    base = _part(res, "body").solid.bounding_box()
+    assert max(base.size.X, base.size.Y) == pytest.approx(45, abs=1.0)
     assert cap.volume < bb.size.X * bb.size.Y * bb.size.Z * 0.95                    # not a rectangle
 
 
@@ -92,16 +122,17 @@ def test_print_layout_parts_do_not_overlap(fonts):
             assert not overlap
 
 
-def test_base_takes_the_shape_and_size(fonts):
-    """The base is the plate's shape (not the small one-key body), with the switch pocket kept."""
-    from printyz_clicker.geometry.shape_clicker import full_base_size
-
+def test_base_is_a_cup_in_the_shape(fonts):
+    """Base = the shape (button + wall + gap all round), hollow, with the regular switch pocket kept."""
     for shape in ("heart", "star", "circle"):
         size = max(full_base_size(shape), 40)
         res = build_shape_clicker(ShapeSpec(shape=shape, size=size, content="none", keychain=False), fonts)
         body, cap = _part(res, "body").solid.bounding_box(), _part(res, "cap").solid.bounding_box()
-        assert abs(body.size.X - cap.size.X) < 0.6 and abs(body.size.Y - cap.size.Y) < 0.6, shape
-        assert abs(body.center().X - cap.center().X) < 0.3 and abs(body.center().Y - cap.center().Y) < 0.3
+        assert abs(body.size.X - cap.size.X - 2 * WALL_GAP) < 0.6, shape
+        # an inset heart / star is not symmetric, so its box centre moves a little
+        assert abs(body.center().X - cap.center().X) < 0.8 and abs(body.center().Y - cap.center().Y) < 0.8
+        prism = _part(res, "body").solid.volume
+        assert prism < 0.5 * body.size.X * body.size.Y * body.size.Z  # a cup, not a solid block
 
 
 def test_keychain_tab_sticks_out_of_the_chosen_side(fonts):

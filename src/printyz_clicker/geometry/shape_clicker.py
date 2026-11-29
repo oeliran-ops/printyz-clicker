@@ -1,12 +1,13 @@
-"""Shape clicker: one switch under a shaped top plate (20-70 mm) carrying an icon, SVG or text.
+"""Shape clicker: one switch in a cup-shaped base, and a button in the same shape that slides into it.
 
-The body is the regular, print-tested one-key body (same switch pocket, clip notches and keychain
-loop), built by build_project. Only the cap changes: a flat plate in the chosen shape with the same
-MX cross socket underneath. The plate's underside sits where a regular keycap's skirt sits, so at
-bottom-out the plate rests on the switch housing exactly like a regular cap.
+Base: the chosen shape, hollow from the switch plate up (a cup). Below the cup floor it is the
+regular, print-tested one-key body (switch pocket, plate hole 13.90, clip notches) - unchanged.
+Button: the same shape, smaller by the cup wall + clearance, so it is guided by the cup walls and
+presses evenly even at its edges. Inside it is exactly the regular keycap (stem socket, room for
+the switch top), so the switch travel and fit are the tested ones. The design sits flush in the top.
 
 Local cap frame (same convention as keycaps, so print_layout flips it face-down correctly):
-plate underside at z = style.height - PLATE_T, top face at z = style.height.
+skirt bottom at z = 0, top face at z = style.height.
 """
 
 from __future__ import annotations
@@ -20,16 +21,14 @@ from build123d import (
     Align, Box, Circle, Ellipse, Pos, Rectangle, RectangleRounded, RegularPolygon, Rot, Sketch, Text, extrude,
 )
 
-from ..config.mechanical import KEYCAP_STYLES
+from ..config.mechanical import KEYCAP_STYLES, SHAPE_CLICKER
 from ..model.project import Project
 from .lettering import merged_outline, min_detail_mm, safe_offset
 from .symbols import _poly, _star_pts, heart, symbol_sketch
 
-PLATE_T = 5.0            # plate thickness (mm)
 INLAY_DEPTH = 0.6        # flush colour inlay depth, same as letters
 EDGE_MARGIN = 1.2        # content keeps this far from the plate edge
 MIN_SIZE, MAX_SIZE = 20.0, 70.0
-SOCKET_CLEAR_R = 4.2     # solid plate needed around the stem socket (mm)
 
 
 # --- shape library: (Hebrew name, builder) -> Sketch roughly in a 10-unit box ------------------
@@ -110,12 +109,13 @@ def shape_outline(shape_id: str, size: float) -> Sketch:
     return Sketch((Pos(-cx, -cy) * sk).clean().faces())
 
 
-BODY_FOOTPRINT = 23.8 + 1.0      # MEASURED single body outer size + 0.5 mm margin each side
+BODY_FOOTPRINT = 23.8 + 1.0      # MEASURED single body outer size + 0.5 mm margin each side; it also
+                                 # leaves room for the regular keycap inside the cup wall + clearance
 
 
 def full_base_size(shape_id: str) -> int:
-    """Smallest size (mm) at which the shape fully covers the switch body, so the base is exactly the
-    shape; below it the body's rounded corners show beyond the shape."""
+    """Smallest size (mm) at which the shape holds the switch body and, inside the cup wall, the
+    regular keycap. Smaller sizes are raised to this."""
     return _FULL_BASE.setdefault(shape_id, _compute_full_base(shape_id))
 
 
@@ -207,7 +207,7 @@ def place_content(spec: ShapeSpec, outline: Sketch) -> tuple[Sketch | None, list
         pct = 1.0
     s = min(box_w / bb.size.X, box_h / bb.size.Y) * pct
     if spec.shape == "outline":                               # exactly the scale outline_shape used
-        s = (max(MIN_SIZE, min(MAX_SIZE, spec.size)) - 2 * OUTLINE_BORDER) / max(bb.size.X, bb.size.Y)
+        s = (max(MIN_SIZE, min(MAX_SIZE, spec.size)) - 2 * OUTLINE_GROW) / max(bb.size.X, bb.size.Y)
     sk = Sketch(base.scale(s).faces())
     bb = sk.bounding_box()
     sk = Pos(-bb.center().X, -bb.center().Y) * sk
@@ -221,7 +221,7 @@ def place_content(spec: ShapeSpec, outline: Sketch) -> tuple[Sketch | None, list
         sk = Sketch(sk.faces())
     if spec.shape == "outline":                               # the plate was grown around it: nothing to clip
         return sk, warnings
-    inside = safe_offset(outline, -EDGE_MARGIN)
+    inside = inset(outline, EDGE_MARGIN)
     if inside is None:
         return None, warnings + ["הצורה קטנה מדי לתוכן. / shape too small for content."]
     area0 = sum(f.area for f in sk.faces())
@@ -237,29 +237,29 @@ def place_content(spec: ShapeSpec, outline: Sketch) -> tuple[Sketch | None, list
     return clipped, warnings
 
 
-OUTLINE_BORDER = 3.0     # plate border around the content for the "outline" shape (mm)
+OUTLINE_BORDER = 3.0     # button border around the content for the "outline" shape (mm)
+OUTLINE_GROW = OUTLINE_BORDER + SHAPE_CLICKER.wall + SHAPE_CLICKER.gap   # content edge -> base edge
 
 
 def outline_shape(spec: ShapeSpec, size: float) -> tuple[Sketch, list[str]]:
-    """Plate that follows the content's contour (plus a disc under the switch), `size` mm overall."""
+    """Base outline that follows the content's contour (and always covers the switch body), `size` mm."""
     base, warnings = content_sketch(spec)
     if base is None:
         return Sketch() + Circle(size / 2), warnings + ["אין תוכן לצורת המתאר — הוצג עיגול. / no content: circle used."]
     bb = base.bounding_box()
-    inner = size - 2 * OUTLINE_BORDER
+    inner = size - 2 * OUTLINE_GROW
     sk = Sketch(base.scale(inner / max(bb.size.X, bb.size.Y)).faces())
     bb = sk.bounding_box()
     sk = Pos(-bb.center().X, -bb.center().Y) * (Rot(0, 0, max(-180.0, min(180.0, spec.rotation))) * sk)
     # 2-D growth with Clipper (manifold3d): always terminates, unlike OCC offsets on complex glyphs
-    plate = _grow_outline(sk, OUTLINE_BORDER, SOCKET_CLEAR_R + 1.0, closing=2.0)
+    plate = _grow_outline(sk, OUTLINE_GROW, BODY_FOOTPRINT, closing=2.0)
     if plate is None:
         return Sketch() + Circle(size / 2), warnings + ["לא ניתן לבנות מתאר — הוצג עיגול. / outline failed: circle used."]
     return plate, warnings
 
 
-def _grow_outline(sk: Sketch, border: float, disc_r: float, closing: float) -> Sketch | None:
-    """Outer contours of `sk`, grown by `border`, plus a centre disc; then a morphological closing that
-    bridges gaps between letters / lines and rounds inner corners. Holes are filled (it is a plate)."""
+def _to_xs(sk: Sketch):
+    """Outer contours of a sketch as a Clipper cross-section (manifold3d)."""
     import manifold3d as m
     import numpy as np
 
@@ -270,12 +270,33 @@ def _grow_outline(sk: Sketch, border: float, disc_r: float, closing: float) -> S
         lp = _sample_wire(f.outer_wire(), 0.2)
         x, y = lp[:, 0], lp[:, 1]
         loops.append(lp if (x * np.roll(y, -1) - np.roll(x, -1) * y).sum() > 0 else lp[::-1])
-    if not loops:
+    return m.CrossSection([lp.tolist() for lp in loops], m.FillRule.NonZero) if loops else None
+
+
+def inset(sk: Sketch, d: float) -> Sketch | None:
+    """The outline moved inwards by d mm (robust 2-D offset)."""
+    import manifold3d as m
+
+    xs = _to_xs(sk)
+    return _from_xs(xs.offset(-d, m.JoinType.Round, circular_segments=72).simplify(0.01)) if xs else None
+
+
+def _grow_outline(sk: Sketch, border: float, foot: float, closing: float) -> Sketch | None:
+    """Outer contours of `sk`, grown by `border`, plus the switch body's footprint; then a morphological
+    closing that bridges gaps between letters / lines and rounds inner corners. Holes are filled."""
+    import manifold3d as m
+
+    xs = _to_xs(sk)
+    if xs is None:
         return None
-    xs = m.CrossSection([lp.tolist() for lp in loops], m.FillRule.NonZero)
-    xs = xs + m.CrossSection.circle(disc_r, 64)
+    sq = (foot - 2 * border) / 2                # grown by `border` below, it covers the body footprint
+    xs = xs + m.CrossSection.square((2 * sq, 2 * sq), center=True)
     xs = xs.offset(border + closing, m.JoinType.Round, circular_segments=72)
     xs = xs.offset(-closing, m.JoinType.Round, circular_segments=72).simplify(0.01)
+    return _from_xs(xs)
+
+
+def _from_xs(xs) -> Sketch | None:
     out = Sketch()
     holes = []
     for poly in xs.to_polygons():
@@ -292,42 +313,58 @@ def _grow_outline(sk: Sketch, border: float, disc_r: float, closing: float) -> S
     return Sketch(out.faces()) if out.faces() else None
 
 
-def plate_outline(spec: ShapeSpec) -> tuple[Sketch, list[str]]:
-    """The 2-D outline shared by the top plate and the base (centred on the switch)."""
+def effective_size(spec: ShapeSpec) -> float:
+    """The size that is built: within 20-70 mm and never smaller than the switch body needs."""
     size = max(MIN_SIZE, min(MAX_SIZE, spec.size))
+    if spec.shape != "outline" and spec.shape in SHAPES:
+        size = max(size, float(full_base_size(spec.shape)))
+    return min(size, MAX_SIZE)
+
+
+def plate_outline(spec: ShapeSpec) -> tuple[Sketch, list[str]]:
+    """The base outline (the button is this, inset by the cup wall), centred on the switch."""
+    size = effective_size(spec)
     if spec.shape == "outline":
         return outline_shape(spec, size)
-    return shape_outline(spec.shape, size), []
+    warn = [] if size <= spec.size + 1e-6 else [
+        f"הגודל הוגדל ל־{size:g} מ״מ כדי שהמתג ייכנס בצורה. / size raised to {size:g} mm for the switch."]
+    return shape_outline(spec.shape, size), warn
 
 
-def shape_cap(spec: ShapeSpec, style=None, outline: Sketch | None = None):
-    """(plate solid, inlay solid or None, warnings) in the keycap-local frame."""
+def shape_cap(spec: ShapeSpec, style=None, outline: Sketch | None = None, keycap=None):
+    """(button solid, inlay solid or None, warnings) in the keycap-local frame. `outline` is the BASE
+    outline; the button is that shape minus the cup wall and clearance. `keycap` is the regular blank
+    keycap (local frame) whose inside - stem socket and switch clearance - the button keeps."""
     style = style or KEYCAP_STYLES["standard"]
     if outline is None:
         outline, pre_warn = plate_outline(spec)
     else:
         pre_warn = []
-    probe = Sketch() + Circle(SOCKET_CLEAR_R)
-    if sum(f.area for f in (outline & probe).faces()) < probe.area * 0.98:
-        raise ValueError("לצורה אין מספיק חומר במרכז לפין המתג. / shape has no room for the switch stem.")
-    z0 = style.height - PLATE_T
-    plate = extrude(outline, PLATE_T)
-    plate = Pos(0, 0, z0) * plate
-    # MX cross socket from the underside (same dimensions as every keycap)
-    sock_h = style.socket_depth + 0.1
-    cross = (Pos(0, 0, z0 - 0.1) * Box(style.cross_length, style.cross_width, sock_h, align=(Align.CENTER, Align.CENTER, Align.MIN))
-             + Pos(0, 0, z0 - 0.1) * Box(style.cross_width, style.cross_length, sock_h, align=(Align.CENTER, Align.CENTER, Align.MIN)))
-    plate = plate - cross
-    content, warnings = place_content(spec, outline)
+    btn = inset(outline, SHAPE_CLICKER.wall + SHAPE_CLICKER.gap)
+    need = Sketch() + RectangleRounded(style.bottom_width + 0.4, style.bottom_width + 0.4, style.corner_radius)
+    if btn is None or sum(f.area for f in (need - btn).faces()) > 0.5:
+        raise ValueError("הצורה קטנה מדי למתג — הגדילו אותה. / shape too small for the switch.")
+    h = style.height
+    button = extrude(btn, h)
+    if keycap is None:
+        from .keycap import keycap_body
+
+        keycap = keycap_body(style)
+    # the regular keycap's inside, a little generous at the corners: the keycap added back restores
+    # its own walls and stem, so the button's underside is exactly the tested keycap's underside
+    void_w = style.bottom_width - 2 * style.wall
+    void = Pos(0, 0, -0.01) * extrude(Sketch() + Rectangle(void_w, void_w), h - style.top_thickness + 0.01,
+                                       taper=style.taper_deg)
+    button = (button - void) + keycap
+    content, warnings = place_content(spec, btn)
     warnings = pre_warn + warnings
     inlay = None
     if content is not None:
-        top = style.height
-        inlay = Pos(0, 0, top - INLAY_DEPTH) * extrude(content, INLAY_DEPTH)
-        plate = plate - Pos(0, 0, top - INLAY_DEPTH) * extrude(content, INLAY_DEPTH + 0.5)
-    solids = plate.solids()
+        inlay = Pos(0, 0, h - INLAY_DEPTH) * extrude(content, INLAY_DEPTH)
+        button = button - Pos(0, 0, h - INLAY_DEPTH) * extrude(content, INLAY_DEPTH + 0.5)
+    solids = button.solids()
     if len(solids) != 1:
-        raise ValueError(f"plate produced {len(solids)} solids")
+        raise ValueError(f"button produced {len(solids)} solids")
     return solids[0], inlay, warnings
 
 
@@ -348,19 +385,28 @@ def shape_project(spec: ShapeSpec) -> Project:
 KC_SIDE_ANGLE = {"top": 0.0, "right": 90.0, "bottom": 180.0, "left": -90.0}   # rotates that side to +Y
 
 
-def shaped_base(spec: ShapeSpec, outline: Sketch, body, wall: float, cx: float, cy: float):
-    """The base takes the plate's shape and size. The tested one-key body (switch pocket, plate hole,
-    clip notches) stays exactly as it is inside; the shape fills everything around it. A keychain tab
-    sticks out of the chosen side so the ring never runs under the plate."""
+def shaped_base(spec: ShapeSpec, outline: Sketch, body, body_spec, cx: float, cy: float, top: float):
+    """Cup in the shape of `outline` with a thin floor. The switch sits on the regular one-key body
+    (pocket, plate hole, clip notches - kept exactly, up to its switch plate) standing in the middle;
+    with a wall of SHAPE_CLICKER.wall up to `top` (the rim). A keychain tab sticks out of the chosen
+    side at the bottom."""
     from ..model.project import KeychainSpec
 
     bb = body.bounding_box()
-    h = bb.size.Z
-    prism = Pos(cx, cy, bb.min.Z) * extrude(outline, h)
-    # keep the body's own interior: remove the prism inside the body's walls, then add the body back
-    inner = Pos(bb.center().X, bb.center().Y, bb.min.Z - 0.5) * Box(
-        bb.size.X - 2 * wall, bb.size.Y - 2 * wall, h + 1.0, align=(Align.CENTER, Align.CENTER, Align.MIN))
-    base = (prism - inner) + body
+    z0 = bb.min.Z
+    floor = z0 + body_spec.plate_top_z
+    cup_in = inset(outline, SHAPE_CLICKER.wall)
+    if cup_in is None:
+        raise ValueError("הצורה קטנה מדי. / shape too small.")
+    big = max(bb.size.X, bb.size.Y) + 400
+    lower_body = body & (Pos(bb.center().X, bb.center().Y, z0 - 1) * Box(
+        big, big, floor - z0 + 1, align=(Align.CENTER, Align.CENTER, Align.MIN)))
+    inner = Pos(bb.center().X, bb.center().Y, z0 - 0.5) * Box(
+        bb.size.X - 2 * body_spec.outer_wall, bb.size.Y - 2 * body_spec.outer_wall, floor - z0 + 0.5,
+        align=(Align.CENTER, Align.CENTER, Align.MIN))
+    # a real cup: thin floor everywhere, the switch on the regular body standing in the middle
+    cup = Pos(cx, cy, z0 + body_spec.floor) * extrude(cup_in, top - z0 - body_spec.floor + 1.0)
+    base = (Pos(cx, cy, z0) * extrude(outline, top - z0) - cup - inner) + lower_body
     if spec.keychain:
         k = KeychainSpec()
         a = KC_SIDE_ANGLE.get(spec.keychain_side, 0.0)
@@ -369,7 +415,8 @@ def shaped_base(spec: ShapeSpec, outline: Sketch, body, wall: float, cx: float, 
         tab = Sketch() + Pos(0, length / 2) * RectangleRounded(k.width, length, k.corner_radius)
         tab -= Pos(0, reach + k.length - k.hole_diameter / 2 - 2.0) * Circle(k.hole_diameter / 2)
         tab = Rot(0, 0, -a) * tab
-        base = base + Pos(cx, cy, bb.min.Z) * extrude(Sketch(tab.faces()), min(k.thickness, h))
+        tab_solid = Pos(cx, cy, z0) * extrude(Sketch(tab.faces()), min(k.thickness, floor - z0))
+        base = base + (tab_solid - cup)          # only outside the cup
     solids = base.solids() if hasattr(base, "solids") else []
     if len(solids) != 1:
         raise ValueError("לא ניתן לבנות את הבסיס בצורה הזו. / shaped base is not one solid.")
@@ -392,9 +439,11 @@ def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
     dx, dy, dz = (bb_w.min.X - bb_cap.min.X, bb_w.min.Y - bb_cap.min.Y, bb_w.min.Z - bb_cap.min.Z)
     try:
         outline, pre_warn = plate_outline(spec)
-        plate, inlay, warns = shape_cap(spec, res.style, outline)
+        plate, inlay, warns = shape_cap(spec, res.style, outline, cap_part.local)
         body_part = next(pt for pt in res.parts if pt.role == "body")
-        base = shaped_base(spec, outline, body_part.solid, res.mech.body.outer_wall, dx, dy)
+        # the rim: the button slides into the cup and, pressed fully, still stands press_margin above it
+        rim = dz + res.style.height - res.mech.switch.travel - SHAPE_CLICKER.press_margin
+        base = shaped_base(spec, outline, body_part.solid, res.mech.body, dx, dy, rim)
     except ValueError as e:
         res.errors.append(str(e))
         return res

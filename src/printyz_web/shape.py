@@ -114,6 +114,9 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
             errors.append(str(e))
     if spec.shape == "outline" and spec.content == "none":
         spec.shape = "circle"
+    from printyz_clicker.geometry.shape_clicker import effective_size
+
+    spec.size = effective_size(spec)          # each shape has a minimum size that holds the switch
     cols = data.get("colors") or {}
     pick = lambda k, d: cols.get(k) if policy.color_allowed(cols.get(k, "")) else d  # noqa: E731
     spec.plate_color = pick("plate", policy.default_cap)
