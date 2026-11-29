@@ -49,6 +49,16 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         p0["legend_modes"] = ["flush"]
         db.put("policy", p0)
         db.put("applied_2026_11_29", True)
+    if not db.get("applied_2026_11_29_fonts"):
+        # owner's request (once): website fonts without look-alikes; changeable later in the admin
+        keep = {"Rubik", "Heebo", "Secular One", "Suez One", "David Libre", "Karantina", "Rubik Mono One",
+                "Alfa Slab One", "Anton", "Archivo Black", "Bagel Fat One", "Bangers", "Black Ops One", "Bungee",
+                "Chewy", "Coiny", "Luckiest Guy", "Montserrat", "Orbitron", "Righteous", "Rowdies", "Russo One",
+                "Shrikhand", "Sniglet", "Titan One"}
+        p0 = db.get("policy")
+        p0["fonts"] = [f.id for f in engine.fonts().customer_fonts() if f.family in keep]
+        db.put("policy", p0)
+        db.put("applied_2026_11_29_fonts", True)
     if workers is None:
         import multiprocessing as mp
 
@@ -471,6 +481,9 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                 # stands out most against the caps, so the letters stay readable
                 setattr(pol, k, max(stock_hex, key=lambda h: abs(lum(h) - lum(pol.default_cap)))
                         if k == "default_legend" else stock_hex[0])
+        fams = set(form.getlist("font_family"))
+        if fams:                                        # nothing ticked = keep the current list
+            pol.fonts = [f.id for f in engine.fonts().customer_fonts() if f.family in fams]
         pol.shop_name = form.get("shop_name", pol.shop_name)[:60]
         db.put("policy", pol.to_dict())
         pr = PricingRules.from_dict({k: form.get(f"price_{k}", v) for k, v in PricingRules().to_dict().items()})

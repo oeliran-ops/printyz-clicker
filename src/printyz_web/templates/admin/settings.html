@@ -68,6 +68,17 @@
   <label>שם העסק <input type="text" name="shop_name" value="{{ pol.shop_name }}"></label>
 </fieldset>
 
+<fieldset><legend>גופנים באתר</legend>
+  {% set allowed = pol.fonts %}{% set seen = [] %}
+  <div class="fgrid">
+  {% for f in fonts|sort(attribute='family') %}{% if f.family not in seen %}{% set _ = seen.append(f.family) %}
+    <label class="check"><input type="checkbox" name="font_family" value="{{ f.family }}" {% if not allowed or f.id in allowed %}checked{% endif %}>
+      {{ f.family }}{% if f.supports_hebrew %} <span class="muted small">(עברית)</span>{% endif %}</label>
+  {% endif %}{% endfor %}
+  </div>
+  <p class="muted small">רק הגופנים המסומנים מוצגים ללקוחות. כולם עברו בדיקת הדפסה (עובי קו ובניית כל אות).</p>
+</fieldset>
+
 <fieldset><legend>מחירים (₪)</legend>
   {% for k, lab in (('per_key','לכל מקש'),('base','מחיר בסיס לקליקר'),('symbol_extra','תוספת לכל סמל'),('keychain_extra','תוספת מחזיק מפתחות'),
                     ('texture_extra','תוספת טקסטורה'),('raised_extra','תוספת אותיות בולטות'),('extra_colour','לכל צבע מעבר ל־3'),('minimum','מינימום להזמנה')) %}
@@ -110,6 +121,7 @@
 .fan-row{display:flex;flex-wrap:wrap;gap:8px}
 .fdot{width:38px;height:38px;border-radius:50%;border:1px solid #c9ced6;cursor:pointer}
 .fdot:hover{transform:scale(1.12)}
+.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:4px 12px}
 .savebar{position:sticky;bottom:0;background:#F6F7F9;padding:10px 0;border-top:1px solid #e2e5ea}
 </style>
 <script>

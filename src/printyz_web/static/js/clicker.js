@@ -316,7 +316,9 @@ async function init() {
   if (saved) restoreDesign(saved);
   $("#text").value = state.text;
   $("#size").value = state.size_pct; $("#size-out").textContent = `${state.size_pct}%`;
-  const renderFonts = () => optionGroup($("#fonts"), cfg.fonts.map((f) => f.id), state.font,
+  // Hebrew text: only fonts that have Hebrew letters
+  const usableFonts = () => (/[\u0590-\u05FF]/.test(state.text) ? cfg.fonts.filter((f) => f.hebrew) : cfg.fonts);
+  const renderFonts = () => optionGroup($("#fonts"), usableFonts().map((f) => f.id), state.font,
     (id) => { state.font = id; update(); },
     (id) => { const f = cfg.fonts.find((x) => x.id === id);
       return [el("span", { class: "sample", style: `font-family:"pf-${id.replace(/[^a-z0-9]/gi, "")}"` }, state.text || "שלום"),
@@ -371,7 +373,12 @@ async function init() {
   $("#blank-left").addEventListener("click", () => { state.extras.push({ kind: "blank", side: "left" }); update(); });
   $("#blank-right").addEventListener("click", () => { state.extras.push({ kind: "blank", side: "right" }); update(); });
 
-  $("#text").addEventListener("input", (e) => { state.text = e.target.value; renderFonts(); update(); });
+  $("#text").addEventListener("input", (e) => {
+    state.text = e.target.value;
+    const ok = usableFonts();
+    if (!ok.some((f) => f.id === state.font) && ok.length) state.font = ok[0].id;   // e.g. Hebrew typed into an English-only font
+    renderFonts(); update();
+  });
   $("#size").addEventListener("input", (e) => { state.size_pct = +e.target.value; $("#size-out").textContent = `${e.target.value}%`; update(); });
   $("#reset-design").addEventListener("click", () => {
     if (!confirm("להתחיל עיצוב חדש? העיצוב הנוכחי יימחק.")) return;

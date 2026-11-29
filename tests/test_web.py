@@ -311,3 +311,12 @@ def test_one_time_update_of_live_settings(tmp_path):
     db.put("pricing", db.get("pricing") | {"per_key": 7.0})   # owner changes it later in the admin...
     create_app(s, workers=ThreadPoolExecutor(1))
     assert db.get("pricing")["per_key"] == 7.0                # ...and a restart keeps the owner's value
+
+
+def test_website_fonts_are_curated(client):
+    fams = {f["family"] for f in client.get("/api/config").json()["fonts"]}
+    assert {"Rubik", "Heebo", "Chewy", "Sniglet", "Rowdies", "Coiny"} <= fams
+    assert not fams & {"Assistant", "Alef", "Noto Sans Hebrew", "Oswald", "Teko", "Kanit", "Arvo"}
+    r = client.post("/api/preview", json=DESIGN | {"text": "PRINTYZ"[:5], "font": next(
+        f["id"] for f in client.get("/api/config").json()["fonts"] if f["family"] == "Sniglet")}).json()
+    assert r["errors"] == []

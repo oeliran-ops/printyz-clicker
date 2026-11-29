@@ -492,5 +492,70 @@
   "stroke_mm": 0.9985251260248823,
   "islands": 1,
   "status": "ok"
+ },
+ {
+  "dir": "chewy",
+  "family": "Chewy",
+  "weight": 400,
+  "file": "chewy-400.ttf",
+  "category": "display",
+  "license": "Apache-2.0",
+  "hebrew": false,
+  "latin": true,
+  "stroke_mm": 0.9523488153700164,
+  "islands": 1,
+  "status": "ok"
+ },
+ {
+  "dir": "sniglet",
+  "family": "Sniglet",
+  "weight": 800,
+  "file": "sniglet-800.ttf",
+  "category": "rounded",
+  "license": "OFL-1.1",
+  "hebrew": false,
+  "latin": true,
+  "stroke_mm": 1.6494901548809753,
+  "islands": 1,
+  "status": "ok"
+ },
+ {
+  "dir": "coiny",
+  "family": "Coiny",
+  "weight": 400,
+  "file": "coiny-400.ttf",
+  "category": "rounded",
+  "license": "OFL-1.1",
+  "hebrew": false,
+  "latin": true,
+  "stroke_mm": 1.168431075051092,
+  "islands": 1,
+  "status": "ok"
+ },
+ {
+  "dir": "rowdies",
+  "family": "Rowdies",
+  "weight": 400,
+  "file": "rowdies-400.ttf",
+  "category": "display",
+  "license": "OFL-1.1",
+  "hebrew": false,
+  "latin": true,
+  "stroke_mm": 1.065175062295267,
+  "islands": 1,
+  "status": "ok"
+ },
+ {
+  "dir": "rowdies",
+  "family": "Rowdies",
+  "weight": 700,
+  "file": "rowdies-700.ttf",
+  "category": "display",
+  "license": "OFL-1.1",
+  "hebrew": false,
+  "latin": true,
+  "stroke_mm": 1.2214591370568613,
+  "islands": 1,
+  "status": "ok"
  }
 ]
