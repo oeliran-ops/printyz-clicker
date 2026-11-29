@@ -753,8 +753,8 @@ def order_label(o: dict) -> str:
     """One readable line for any order (emails, admin, tracking page)."""
     sm = o.get("summary") or {}
     if sm.get("product") == "shape":
-        return f"קליקר צורה {sm.get('shape', '')} {sm.get('size', 0):g} מ״מ — \"{sm.get('text', '')}\""
-    return f"קליקר \"{sm.get('text', '')}\" · {sm.get('key_count', '')} מקשים"
+        return f"קליקר צורה {sm.get('shape', '')} {sm.get('size', 0):g} מ״מ — “{sm.get('text', '')}”"
+    return f"קליקר “{sm.get('text', '')}” · {sm.get('key_count', '')} מקשים"
 
 
 def color_labels(o: dict) -> tuple:
