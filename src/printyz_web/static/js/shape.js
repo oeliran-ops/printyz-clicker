@@ -113,6 +113,7 @@ function design() {
   return { shape: state.shape, size: state.size, content: contentKind(), with_text: state.content === "icon_text",
     icon: state.icon, text: state.lines.join("\n"), font: state.font,
     svg: contentKind() === "svg" ? state.svg : "", layer_colors: state.layerColors,
+    svg_source: contentKind() === "svg" ? state.content : "",
     scale_pct: state.scale_pct, rotation: state.rotation, offset_x: state.offset_x, offset_y: state.offset_y,
     colors: state.colors, keychain: state.keychain, show_switch: view.show_switch,
     bottom_text: cfg.features && cfg.features.bottom_text ? state.bottomText : "" };

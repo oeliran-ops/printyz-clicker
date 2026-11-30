@@ -619,3 +619,24 @@ def test_owner_can_stop_mails_to_a_broken_address(client):
     assert not any(m["to"] == "broken@example.com" for m in notify.OUTBOX)      # also for her next order
     client.post(f"/admin/orders/{o['id']}", data={"action": "unblock_email", "csrf": csrf})
     assert "לא שולחים מיילים" not in client.get(f"/admin/orders/{o['id']}").text
+
+
+@pytest.mark.parametrize("design,expect", [
+    ({"content": "icon", "icon": "star"}, "אייקון"),
+    ({"content": "icon", "icon": "star", "with_text": True, "text": "נועה", "font": "gf:rubik-700"}, "אייקון + טקסט"),
+    ({"content": "text", "text": "נועה", "font": "gf:rubik-700"}, "טקסט"),
+    ({"content": "svg", "svg": TRIANGLE, "svg_source": "image"}, "תמונה שהלקוח העלה"),
+    ({"content": "svg", "svg": TRIANGLE, "svg_source": "svg"}, "קובץ SVG / לוגו"),
+])
+def test_order_says_which_design_style(client, design, expect):
+    notify.OUTBOX.clear()
+    r = client.post("/api/orders", json={"product": "shape", "design": SHAPE | design, "customer": new_customer()})
+    assert r.status_code == 200, r.text
+    o = client.app.state.db.order_by_token(r.json()["track_url"].rsplit("/", 1)[1])
+    assert o["summary"]["style"].startswith(expect)
+    owner = [m for m in notify.OUTBOX if m["to"] == "owner@example.com"][0]
+    assert "סגנון:" in owner["html"] and expect in owner["html"]
+    if "טקסט" in expect:
+        assert o["summary"]["font_name"] == "Rubik"
+    login(client)
+    assert "סגנון:" in client.get(f"/admin/orders/{o['id']}").text

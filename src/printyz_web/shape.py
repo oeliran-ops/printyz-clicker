@@ -409,6 +409,30 @@ def summary(spec, policy: CustomerPolicy, lib: list[dict]) -> dict:
                        "legend": policy.color_name(spec.content_color)}}
 
 
+def design_style(spec, data: dict, lib: list[dict]) -> dict:
+    """What kind of design the customer chose, in words for the owner (order mail, admin, tracking)."""
+    custom = spec.icon in library_icons(lib)
+    if spec.content == "text":
+        style = "טקסט"
+    elif spec.content == "icon" or (spec.content == "svg" and custom):
+        style = "אייקון + טקסט" if spec.with_text and spec.text else "אייקון"
+    elif spec.content == "svg":
+        style = "תמונה שהלקוח העלה" if data.get("svg_source") == "image" else "קובץ SVG / לוגו"
+        if len(spec.layer_colors) > 1:
+            style += f" ({len(spec.layer_colors)} צבעים)"
+        if spec.with_text and spec.text:
+            style += " + טקסט"
+    else:
+        style = "ללא עיצוב"
+    if spec.shape == "outline":
+        style += " · צורה מותאמת אישית"
+    out = {"style": style}
+    if spec.text and (spec.content == "text" or spec.with_text):
+        f = fonts().fonts.get(spec.font_id)
+        out["font_name"] = f.family if f else spec.font_id
+    return out
+
+
 def make_order_file(data: dict, policy_d: dict, pricing_d: dict, lib: list[dict], customer: dict, path: str) -> dict:
     from printyz_clicker.render.preview import render
     from printyz_clicker.validation.checks import validate
@@ -425,6 +449,7 @@ def make_order_file(data: dict, policy_d: dict, pricing_d: dict, lib: list[dict]
         return {"errors": [c.detail for c in rep.errors]}
     total, lines = shape_price(spec.size, pricing_d)
     proj, summ = project_dict(spec, svg), summary(spec, policy, lib)
+    summ |= design_style(spec, data, lib)
     summ["customer"] = customer
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("shape.printyz.json", json.dumps(proj, ensure_ascii=False, indent=2))

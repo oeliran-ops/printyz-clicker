@@ -413,7 +413,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                 atts.append((bambu_name(o)[:-4] + ".printyz-order", order_file.read_bytes(), "application/zip"))
                 note += " מצורף גם קובץ עריכה לתוכנה במחשב."
             body = (f"<h2 style='margin:0'>הזמנה חדשה #{o['num']} ({o['ref']}) — ₪{o['price']:g}</h2>{img}"
-                    f"<p><b>מוצר:</b> {label}<br><b>צבעים:</b> {colours}<br>"
+                    f"<p><b>מוצר:</b> {label}<br>{style_line(o)}<b>צבעים:</b> {colours}<br>"
                     f"<b>לקוח:</b> {e['name']} · {e['phone']} · {e['email']}<br><b>הערות:</b> {e['notes']}<br>"
                     f"<b>דיוור:</b> {'כן' if marketing else 'לא'}</p><p>{note}</p>"
                     + btn.format(u=admin_url, t="לאישור ההזמנה"))
@@ -865,6 +865,17 @@ def order_label(o: dict) -> str:
         under = f" · בתחתית: “{sm['bottom_text']}”" if sm.get("bottom_text") else ""
         return f"קליקר צורה {sm.get('shape', '')} {sm.get('size', 0):g} מ״מ — “{sm.get('text', '')}”{under}"
     return f"קליקר “{sm.get('text', '')}” · {sm.get('key_count', '')} מקשים"
+
+
+def style_line(o: dict) -> str:
+    """'סגנון: ...' for the order mail (escaped), or "" for name clickers."""
+    import html as H
+
+    sm = o.get("summary") or {}
+    if not sm.get("style"):
+        return ""
+    font = f" · גופן: {H.escape(sm['font_name'])}" if sm.get("font_name") else ""
+    return f"<b>סגנון:</b> {H.escape(sm['style'])}{font}<br>"
 
 
 def color_labels(o: dict) -> tuple:
