@@ -14,6 +14,9 @@ from printyz_clicker.text.engine import sync_keys_from_text
 
 from .pricing import PricingRules, price
 
+# Raise when the printed geometry changes: saved print files of existing orders are then rebuilt.
+GEOMETRY_VERSION = 2
+
 _FONTS = None
 _MESH_CACHE: dict[int, tuple[object, dict]] = {}
 
@@ -187,7 +190,15 @@ def export_bambu(project_d: dict, out_path: str, plates: int = 2) -> str:
         raise RuntimeError("; ".join(res.errors))
     rep = validate(res)
     with tempfile.TemporaryDirectory() as tmp:
-        folder = export_all(res, rep, Path(tmp), formats=("3mf",), name="order", overwrite=True, plates=plates)
+        settings = None
+        if project_d.get("product") == "shape":
+            from printyz_clicker.config import print_profile
+
+            # the shape clicker's button carries the stem socket and a long thin shell: 3 walls everywhere
+            # (around the socket too) make it stiff; the base gets the same
+            settings = print_profile.load(None) | {"wall_loops": "3"}
+        folder = export_all(res, rep, Path(tmp), formats=("3mf",), name="order", overwrite=True, plates=plates,
+                            settings=settings)
         src = next((folder / "Exports").glob("*_bambu.3mf"))
         shutil.copyfile(src, out_path)
     return out_path

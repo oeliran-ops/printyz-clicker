@@ -1,5 +1,9 @@
 # PRINTYZ Clicker Studio — guidance for Claude Code
 
+## שפה
+- כל ההודעות וההסברים למשתמש — **רק בעברית**.
+- קוד, שמות קבצים, פקודות והודעות commit — נשארים באנגלית.
+
 - Answer the user in **Hebrew**. Code, identifiers and commit messages in English.
 - Spec: `docs/SPEC.md` (the user's full requirements, Hebrew; section numbers 1–55 are referenced in code/docs).
   Architecture + status per spec section: `docs/ARCHITECTURE.md`.
@@ -17,3 +21,5 @@
 4. Never truncate a name silently; max 10 keys is reported as an error.
 5. Every printable part must pass `validation/checks.py` (valid solid, watertight mesh).
 6. Look at the rendered PNGs (`render/preview.py`) after geometry changes.
+7. After any change to printed geometry, raise `GEOMETRY_VERSION` in `src/printyz_web/engine.py`, so the
+   saved Bambu files of existing orders are rebuilt instead of reused.

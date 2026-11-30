@@ -640,3 +640,23 @@ def test_order_says_which_design_style(client, design, expect):
         assert o["summary"]["font_name"] == "Rubik"
     login(client)
     assert "סגנון:" in client.get(f"/admin/orders/{o['id']}").text
+
+
+def test_shape_print_file_has_three_walls_and_is_rebuilt_per_geometry_version(client):
+    import zipfile
+
+    from printyz_web import engine
+
+    r = client.post("/api/orders", json={"product": "shape", "design": SHAPE, "customer": new_customer()})
+    o = client.app.state.db.order_by_token(r.json()["track_url"].rsplit("/", 1)[1])
+    login(client)
+    data = client.get(f"/admin/orders/{o['id']}/bambu.3mf").content
+    import io
+
+    cfg = zipfile.ZipFile(io.BytesIO(data)).read("Metadata/model_settings.config").decode()
+    assert cfg.count('key="wall_loops" value="3"') == cfg.count("<object ") >= 2       # base and button
+    orders = client.settings.data_dir / "orders"
+    assert (orders / f"order-{o['id']}_bambu_g{engine.GEOMETRY_VERSION}.3mf").exists()
+    (orders / f"order-{o['id']}_bambu_old.3mf").write_bytes(b"stale")
+    client.get(f"/admin/orders/{o['id']}/bambu.3mf")
+    assert not (orders / f"order-{o['id']}_bambu_old.3mf").exists()                   # old geometry removed

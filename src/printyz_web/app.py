@@ -376,6 +376,16 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         recent_orders[dedupe] = (now, reply)
         return reply
 
+    def bambu_file(oid: int) -> Path:
+        """The order's ready-to-print file, made once per geometry version: after a geometry fix an old
+        order's file is built again from its saved design (older versions are removed)."""
+        d = s.data_dir / "orders"
+        f = d / f"order-{oid}_bambu_g{engine.GEOMETRY_VERSION}.3mf"
+        for old in d.glob(f"order-{oid}_bambu*.3mf"):
+            if old != f:
+                old.unlink(missing_ok=True)
+        return f
+
     def bambu_name(o: dict) -> str:
         t = "".join(ch for ch in o["summary"].get("text", "") if ch.isalnum())[:20] or "clicker"
         return f"printyz-{o['num']}-{t}.3mf"
@@ -402,7 +412,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         if s.owner_email:
             atts = []
             try:
-                f3 = s.data_dir / "orders" / f"order-{o['id']}_bambu.3mf"
+                f3 = bambu_file(o["id"])
                 if not f3.exists():
                     await in_pool(engine.export_bambu, o["project"], str(f3))
                 atts.append((bambu_name(o), f3.read_bytes(), "application/octet-stream"))
@@ -519,7 +529,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         o = db.order(oid)
         if not o:
             raise HTTPException(404)
-        f = s.data_dir / "orders" / f"order-{oid}_bambu.3mf"
+        f = bambu_file(oid)
         if not f.exists():
             await in_pool(engine.export_bambu, o["project"], str(f))
         name = bambu_name(o)
@@ -572,8 +582,9 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         ids = [int(v) for v in form.getlist("ids") if str(v).isdigit()]
         n = db.delete_orders(ids)
         for oid in ids:
-            for f in (f"order-{oid}.printyz-order", f"order-{oid}_bambu.3mf"):
-                (s.data_dir / "orders" / f).unlink(missing_ok=True)
+            (s.data_dir / "orders" / f"order-{oid}.printyz-order").unlink(missing_ok=True)
+            for f in (s.data_dir / "orders").glob(f"order-{oid}_bambu*.3mf"):
+                f.unlink(missing_ok=True)
         return RedirectResponse(f"/admin?deleted={n}", 303)
 
     @app.post("/admin/orders/{oid}")
