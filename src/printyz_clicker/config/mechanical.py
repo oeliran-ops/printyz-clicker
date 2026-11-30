@@ -229,7 +229,8 @@ class RollerSpec:
     hub_web: float = 1.0            # VERIFY: honeycomb wall thickness
     hub_cell: float = 5.0           # VERIFY: honeycomb cell size (across flats)
     hub_boss_wall: float = 2.5      # VERIFY: material around the axle hole
-    hub_boss_extra: float = 0.2     # the boss stands out this much on each side: only it touches the fork
+    hub_boss_extra: float = 0.0     # a boss standing out of the hub would leave the rim floating above the
+                                    # plate when printed flat - keep the hub flat on both sides
     pin_d: float = 7.90             # VERIFY: printed axle pin through the 608 (8 mm bore)
     pin_head_d: float = 12.0        # VERIFY
     pin_head_h: float = 1.6         # VERIFY

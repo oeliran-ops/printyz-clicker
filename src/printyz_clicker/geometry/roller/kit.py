@@ -298,7 +298,7 @@ def honeycomb(r_in: float, r_out: float, cell: float, web: float, z0: float, z1:
 
 def hub(L: KitLayout):
     """Inner wheel (axis along z, centred): rim with lugs, honeycomb web, boss around the axle hole.
-    The boss stands out hub_boss_extra on both sides, so only it rubs on the fork arms."""
+    Flat on both sides (it is printed lying on one of them)."""
     m, s = _m(), L.spec
     r = hub_radii(L)
     w = L.wheel_w
@@ -353,6 +353,7 @@ class KitResult:
     warnings: list = field(default_factory=list)
     errors: list = field(default_factory=list)
     solids: dict = field(default_factory=dict, repr=False)   # manifolds in the assembly frame (checks)
+    print_solids: dict = field(default_factory=dict, repr=False)   # the same parts as they lie on the plate
 
     @property
     def ok(self) -> bool:
@@ -399,6 +400,8 @@ def build_kit(marker: MarkerProfile | str | None = None, wheel_d: float | None =
     pin_world = pn.rotate((0, -90, 0)).translate((gx + spec.pin_head_h, 0, L.z_axle))
     res.solids = {"head": hd, "handle": hn, "cap": cp, "hub": hub_world, "sleeve": sleeve_world, "pin": pin_world,
                   "marker": marker_ghost(L)}
+    res.print_solids = {"head": _on_bed(hd), "handle": _on_bed(hn), "cap": _on_bed(cp), "hub": _on_bed(hb),
+                        "sleeve": _on_bed(sl), "pin": _on_bed(pn)}
     res.parts = [
         _part("head", "body", hd, _on_bed(hd), c["body"], (0, 0, 0)),
         _part("handle", "body", hn, _on_bed(hn), c["body"], (0, 0, 45)),
@@ -446,6 +449,7 @@ def calibration_parts(marker: MarkerProfile | str | None = None, spec: RollerSpe
         placed = _on_bed(man).translate((xs - bb[0], -(bb[1] + bb[4]) / 2, 0))
         res.parts.append(Part(name, "body", None, "#2B2B2B", group=name, mesh=from_manifold(placed),
                               local=from_manifold(_on_bed(man))))
+        res.print_solids[name] = _on_bed(man)
         xs += width + 8.0
     res.warnings = check_layout(L)[1]
     return res

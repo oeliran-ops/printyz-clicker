@@ -169,3 +169,16 @@ def test_calibration_parts_are_small_and_printable():
     assert check_printable(cal.parts).passed
     vol = sum(abs(np.ptp(p.mesh.vertices, axis=0).prod()) for p in cal.parts)
     assert vol < 60_000                                   # a quick print, not the whole kit
+
+
+@pytest.mark.parametrize("which", ["kit", "calibration"])
+def test_every_part_stands_on_the_plate(which):
+    """Nothing starts in the air: the first layer of every part (as it lies on the plate) carries
+    nearly all of what is right above it (45 deg lead-ins / chamfers allowed). A hub boss sticking out of
+    both faces once left the hub's rim 0.2 mm above the plate."""
+    res = build_kit("posca-pc8k") if which == "kit" else calibration_parts("posca-pc8k")
+    assert res.print_solids
+    for name, man in res.print_solids.items():
+        assert man.bounding_box()[2] == pytest.approx(0, abs=1e-6), name
+        first, above = man.slice(0.05).area(), man.slice(0.4).area()
+        assert first >= 0.8 * above, (name, first, above)
