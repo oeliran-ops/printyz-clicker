@@ -1,9 +1,9 @@
 """Roller stamp kit around a bought marker (Posca PC-8K): real geometry, real fits.
 
-Each mechanical promise is checked on the actual solids: the threads mate, the marker sits on its seat
-and is pressed by the cap, the tip presses the wheel by exactly the preload, the wheel turns free in
-the fork at both ends of its slot, only the wheel touches the paper, and every printed part is a
-closed, single, printable body."""
+Each mechanical promise is checked on the actual solids: the threads mate, the rear cap presses the
+marker so the tip presses the wheel by the preload, the marker can still go a little further in before
+its seat stops it, the pin is pressed into one fork arm and free in the other, only the wheel touches
+the paper, and every printed part is a closed, single, printable body (5 parts, like tut_roller)."""
 
 from __future__ import annotations
 
@@ -72,7 +72,8 @@ def test_impossible_setups_are_reported_not_built():
 def test_every_printed_part_is_printable(kit):
     assert kit.ok
     names = [p.name for p in kit.printable_parts()]
-    assert names == ["head", "handle", "cap", "wheel", "pin", "pin_clip"]
+    assert names == ["head", "handle", "cap", "wheel", "pin"]
+    assert all(v.volume() > 100 for v in kit.solids.values())     # no part ever comes out empty
     assert check_printable(kit.printable_parts()).passed
     ghost = next(p for p in kit.parts if p.role == "ghost")
     assert not ghost.printable                          # the marker is bought, never printed
@@ -82,7 +83,7 @@ def test_every_printed_part_is_printable(kit):
 
 def test_parts_do_not_collide(kit):
     S = kit.solids
-    allowed = {("wheel", "marker"), ("pin", "pin_clip")}        # tip preload, press fit
+    allowed = {("wheel", "marker"), ("head", "pin")}            # tip preload, pin pressed into one arm
     for a, b in itertools.combinations(S, 2):
         if (a, b) in allowed or (b, a) in allowed:
             continue
@@ -91,15 +92,27 @@ def test_parts_do_not_collide(kit):
     v = (S["wheel"] ^ S["marker"]).volume()
     full = POSCA_PC8K.tip_width * POSCA_PC8K.tip_thickness * ROLLER.tip_preload
     assert 0.6 * full < v <= full
-    # at the front end of the slot the wheel is free of the tip and of the head
-    front = S["wheel"].translate((0, 0, ROLLER.axle_slot))
-    assert (front ^ S["marker"]).volume() < 1e-6 and (front ^ S["head"]).volume() < 1e-6
+    # the wheel turns free: away from the tip it touches nothing but the pin (through its bearing seat)
+    assert (S["wheel"] ^ S["head"]).volume() < 1e-6
+    # the pin: pressed into the -x arm, free (fit all round) in the +x arm
+    L = kit.layout
+    gx = L.fork_gap / 2
+    import manifold3d as m
+
+    plus_arm = S["head"] ^ m.Manifold.cube((ROLLER.fork_arm, 40, 40), True).translate((gx + ROLLER.fork_arm / 2, 0, L.z_axle))
+    minus_arm = S["head"] ^ m.Manifold.cube((ROLLER.fork_arm, 40, 40), True).translate((-gx - ROLLER.fork_arm / 2, 0, L.z_axle))
+    assert (S["pin"] ^ plus_arm).volume() < 1e-6 and (S["pin"] ^ minus_arm).volume() > 1.0
 
 
-def test_marker_sits_on_its_seat_and_the_cap_presses_it(kit):
-    S = kit.solids
-    assert (S["marker"].translate((0, 0, 0.1)) ^ S["head"]).volume() > 0.1      # cannot go further in (45° seat)
+def test_rear_cap_sets_the_pressure_with_room_both_ways(kit):
+    S, L = kit.solids, kit.layout
     assert (S["marker"].translate((0, 0, -0.1)) ^ S["cap"]).volume() > 0.5      # cap floor on the back end
+    # the marker can go marker_travel further in (shorter or worn tip) before the 45 deg seat stops it
+    travel = ROLLER.marker_travel
+    assert (S["marker"].translate((0, 0, travel - 0.1)) ^ S["head"]).volume() < 1e-3
+    assert (S["marker"].translate((0, 0, travel + 0.1)) ^ S["head"]).volume() > 0.1
+    # the cap can be tightened cap_adjust further before its rim meets the handle's grip shoulder
+    assert (L.z_handle_rear + L.thread_len) - L.z_cap_open == pytest.approx(ROLLER.cap_adjust)
 
 
 def test_threads_mate_with_play_and_lock_when_misaligned():
@@ -135,7 +148,7 @@ def test_wheel_holds_a_608_bearing():
 def test_export_writes_bambu_and_stl(kit, tmp_path):
     out = export_kit(kit, tmp_path, "kit", previews=False)
     assert out["passed"]
-    assert len(list((tmp_path / "STL").glob("*.stl"))) == 6
+    assert len(list((tmp_path / "STL").glob("*.stl"))) == 5
     with zipfile.ZipFile(tmp_path / "kit_bambu.3mf") as z:
         assert any(n.startswith("3D/Objects/") for n in z.namelist())
     pos = plate_positions([p.local for p in kit.printable_parts()])

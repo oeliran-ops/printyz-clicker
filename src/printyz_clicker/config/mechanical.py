@@ -226,18 +226,22 @@ class RollerSpec:
     pin_d: float = 7.90             # VERIFY: printed axle pin through the 608 (8 mm bore)
     pin_head_d: float = 12.0        # VERIFY
     pin_head_h: float = 1.6         # VERIFY
-    pin_clip_h: float = 1.6         # VERIFY: press-on cap on the other end of the pin
-    pin_clip_press: float = 0.15    # VERIFY: cap hole = pin_d - this (press fit)
-    axle_slot: float = 2.0          # VERIFY: the axle slides this far along the marker axis (self-seating)
-    tip_preload: float = 0.5        # VERIFY: the tip is pressed this far into the relief at the slot's end
+    pin_press: float = 0.10         # VERIFY: the pin is pressed into one fork arm (hole = pin_d - this);
+                                    # the other arm's hole is free (pin_d + 2 x fit)
+    tip_preload: float = 0.5        # VERIFY: nominal: the tip pressed this far into the wheel
+    marker_travel: float = 1.5      # VERIFY: the marker can move this much further forward (shorter tip,
+                                    # wear) before its shoulder meets the seat in the head
+    cap_adjust: float = 3.0         # VERIFY: the rear cap can be screwed this much further in (it sets the
+                                    # tip pressure, like 'gently tighten the cap'); looser = longer tip
     fork_side_gap: float = 0.5      # VERIFY: wheel <-> fork arm (each side); fork gap = wheel width + 2x
     fork_arm: float = 3.5           # VERIFY: fork arm thickness
     fork_margin: float = 3.0        # VERIFY: arm material around the axle slot
     tip_window: float = 0.4         # VERIFY: window in the head's front wall = tip size + this (keys the tip)
-    front_wall: float = 2.0         # VERIFY: head front wall the tip passes through
+    front_wall: float = 1.2         # VERIFY: head front wall the tip passes through (flat, bridged)
     min_paper_clearance: float = 1.0  # only the wheel may touch the paper, with this margin
     work_angles: tuple = (30.0, 90.0)  # degrees between marker axis and paper that must work
     cap_push: float = 0.5           # the marker's back end sticks out of the handle this far (cap presses it)
+    cap_wall: float = 1.6           # VERIFY: the rear cap's wall (slimmer than the head)
 
 
 ROLLER = RollerSpec()
