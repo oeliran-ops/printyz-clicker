@@ -58,4 +58,8 @@ This repo is the whole site printyz.co.il plus the desktop clicker studio. Both 
   Deployment is manual, by the user.
 - No secrets in code or in chat; settings come from environment variables (`settings.py`).
 - New generators follow `docs/GENERATORS.md`; keep shared code shared (viewer, ui helpers, orders, admin).
-- Work in stages; after each stage tell the user (in Hebrew) how to check it themselves.
+- Work in stages. At the end of every stage (and of the whole job) give the user, in Hebrew:
+  1. a checklist of what to test themselves and how;
+  2. screenshots of what changed on the site (Playwright, desktop + mobile);
+  3. a sample model file to download and open in the slicer (Bambu Studio 3MF).
+  Then STOP: do not start the next stage until the user confirms they checked.
