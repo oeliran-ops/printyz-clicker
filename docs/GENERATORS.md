@@ -49,6 +49,16 @@ make_order_file() → zip (.printyz-order) → טבלת orders → אימייל�
    - להסתכל על קובצי ה־PNG (`render/preview.py`).
 7. **מסמכים** — לעדכן את `docs/WEBSITE.md` ואת הטבלה למטה.
 
+## כלים משותפים (להשתמש בהם, לא לכתוב מחדש)
+| צורך | איפה |
+|---|---|
+| טקסט לקווי מתאר אמיתיים, עברית מימין לשמאל, כמה שורות | `printyz_clicker/text/shaping.py`: `text_lines_sketch`, `visual_order` |
+| Sketch ↔ CrossSection (Clipper) עם חורי אותיות, ו־SVG מהפוליגונים | `printyz_clicker/geometry/xsection.py` |
+| Manifold (manifold3d) → Mesh לחלק | `export/mesh.py: from_manifold` → `Part(..., mesh=...)` |
+| בדיקת הדפסה: אטום, נפח, חלק אחד, נכנס למדפסת | `validation/printable.py: check_printable` |
+| תצוגה מפורקת: הזזה לכל חלק | `Part(..., explode=(x, y, z))` (גם בדפדפן וגם ב־PNG) |
+| חלק קנוי שמוצג ולא מודפס (למשל טוש) | `Part(role="ghost", printable=False)` – שקוף בצופה |
+
 ## כללים
 - לא משתמשים בקבצים של מעצבים אחרים (MakerWorld וכדומה) במוצר שנמכר. מותר ללמוד מהם מידות ורעיונות,
   והחלקים מתוכננים מחדש אצלנו.

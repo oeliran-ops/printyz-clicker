@@ -18,6 +18,8 @@ const VIEWS = {
   side: { dir: [0, 0, 1], up: [0, 1, 0], ortho: true, zoom: 1.0 },
 };
 const LIFT = { cap: 1, legend: 1, stem: 1 };        // parts that ride up in the exploded view
+// A part may bring its own exploded-view offset (engine x, y, z mm) - generators with many parts.
+// Role "ghost" is a see-through stand-in for a bought item (e.g. the marker): shown, never printed.
 
 export function createViewer(canvas, viewButtons = []) {
   // Matches the desktop studio viewer: same camera angles, a VTK-style "light kit" that moves with the
@@ -54,9 +56,11 @@ export function createViewer(canvas, viewButtons = []) {
 
   function applyOptions() {
     for (const m of model.children) {
-      m.position.z = opts.exploded && LIFT[m.userData.role] ? opts.lift : 0;     // engine Z = up
+      const e = m.userData.explode;
+      if (e) m.position.set(...(opts.exploded ? e : [0, 0, 0]));                  // engine x, y, z
+      else m.position.set(0, 0, opts.exploded && LIFT[m.userData.role] ? opts.lift : 0);   // engine Z = up
       m.material.clippingPlanes = opts.cut ? [cutPlane] : [];
-      m.material.side = opts.cut ? THREE.DoubleSide : THREE.FrontSide;
+      m.material.side = opts.cut || m.userData.role === "ghost" ? THREE.DoubleSide : THREE.FrontSide;
       m.material.needsUpdate = true;
     }
     if (opts.cut) {                                   // cut through the middle of the clicker
@@ -74,10 +78,13 @@ export function createViewer(canvas, viewButtons = []) {
       g.setIndex(new THREE.BufferAttribute(b64(p.indices, Uint32Array), 1));
       g = toCreasedNormals(g, (35 * Math.PI) / 180);
       const sw = p.role === "switch" || p.role === "stem";
+      const ghost = p.role === "ghost";
       const mat = new THREE.MeshPhongMaterial({ color: sw ? (p.role === "stem" ? "#C0392B" : "#3A3F47") : p.color,
-        shininess: 20, specular: 0x222222 });
+        shininess: 20, specular: 0x222222, transparent: ghost, opacity: ghost ? 0.28 : 1, depthWrite: !ghost });
       const mesh = new THREE.Mesh(g, mat);
       mesh.userData.role = p.role;
+      if (Array.isArray(p.explode) && p.explode.length === 3) mesh.userData.explode = p.explode.map(Number);
+      if (ghost) mesh.renderOrder = 1;                 // drawn after the solid parts
       model.add(mesh);
     }
     applyOptions();

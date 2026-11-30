@@ -65,6 +65,7 @@ class Part:
     group: str = ""           # parts of one printed object share a group (e.g. "key03")
     local: object = None      # keycap-local geometry (skirt at z=0) for print layout
     mesh: object = None       # exact mesh override (textured body); same frame as `solid`
+    explode: Optional[tuple] = None   # display only: offset (x, y, z mm) of this part in the exploded view
 
 
 def part_mesh(part: "Part", tol: float | None = None, ang: float | None = None):

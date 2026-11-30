@@ -14,7 +14,6 @@ skirt bottom at z = 0, top face at z = style.height.
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import dataclass, field
 
 from build123d import (
@@ -26,6 +25,8 @@ from ..config.mechanical import KEYCAP_STYLES, SHAPE_CLICKER, min_keycap_height
 from ..model.project import Project
 from .lettering import merged_outline, min_detail_mm, safe_offset
 from .symbols import _poly, _star_pts, heart, symbol_sketch
+from .xsection import sketch_to_xs, wire_points as _wire_points, xs_to_sketch as _from_xs
+from ..text.shaping import LINE_GAP, text_lines_sketch, visual_order as _visual_order  # noqa: F401
 
 INLAY_DEPTH = 0.6        # flush colour inlay depth, same as letters
 EDGE_MARGIN = 1.2        # content keeps this far from the plate edge
@@ -172,39 +173,9 @@ class ShapeSpec:
     warnings: list[str] = field(default_factory=list)
 
 
-def _visual_order(text: str) -> str:
-    """Minimal bidi for one line: Hebrew runs are reversed and the run order flips, digits/Latin keep
-    their own order (the font engine draws characters left to right)."""
-    if not re.search(r"[֐-׿]", text):
-        return text
-    runs = re.findall(r"[֐-׿\s]+|[^֐-׿\s]+", text)
-    out = []
-    for r in reversed(runs):
-        out.append(r[::-1] if re.search(r"[֐-׿]", r) else r)
-    return "".join(out)
-
-
-LINE_GAP = 1.4          # gap between stacked lines, in font units (font size 10): a tight block of text
-
-
 def _text_sketch(spec: ShapeSpec) -> Sketch | None:
-    """The text lines stacked top to bottom, each centred, LINE_GAP apart measured on the real glyphs
-    (so every font gets the same tight, even spacing - no tall gap between the lines)."""
-    lines = [ln.strip() for ln in spec.text.strip().splitlines() if ln.strip()][:3]
-    parts = []
-    for ln in lines:
-        one = merged_outline(Text(_visual_order(ln), font_size=10.0, font_path=spec.font_path or None,
-                                  align=(Align.CENTER, Align.CENTER)))
-        if one is not None and one.faces():
-            parts.append(Sketch(one.faces()))
-    if not parts:
-        return None
-    sk, y = Sketch(), 0.0
-    for one in parts:
-        bb = one.bounding_box()
-        sk += Pos(-bb.center().X, y - bb.max.Y) * one
-        y -= bb.size.Y + LINE_GAP
-    return Sketch(sk.faces())
+    """The text lines of the spec, stacked and centred (shared text engine: text/shaping.py)."""
+    return text_lines_sketch(spec.text, spec.font_path)
 
 
 def _norm(sk: Sketch, ref: Sketch) -> Sketch:
@@ -419,50 +390,9 @@ def outline_shape(spec: ShapeSpec, size: float) -> tuple[Sketch, list[str]]:
     return plate, warnings
 
 
-def _wire_points(w, step: float):
-    """Points along a closed wire, edge by edge (linear in the number of edges: polylines from Clipper
-    can have thousands). Straight edges contribute their start point, curves are sampled every `step`."""
-    import numpy as np
-
-    from build123d import GeomType
-
-    pts: list = []
-    end = None
-    edges = w.order_edges()
-    for e in edges:
-        if e.geom_type == GeomType.LINE:
-            seg = [e.position_at(0), e.position_at(1)]
-        else:
-            n = max(2, int(e.length / step))
-            seg = e.positions([i / n for i in range(n + 1)])
-        seg = [(p.X, p.Y) for p in seg]
-        if end is None and len(edges) > 1:     # first edge: run it towards the second edge
-            nxt = [(q.X, q.Y) for q in (edges[1].position_at(0), edges[1].position_at(1))]
-            d0 = min((seg[0][0] - x) ** 2 + (seg[0][1] - y) ** 2 for x, y in nxt)
-            d1 = min((seg[-1][0] - x) ** 2 + (seg[-1][1] - y) ** 2 for x, y in nxt)
-            if d0 < d1:
-                seg.reverse()
-        elif end is not None:                   # edges may run either way: continue from the last end
-            d0 = (seg[0][0] - end[0]) ** 2 + (seg[0][1] - end[1]) ** 2
-            d1 = (seg[-1][0] - end[0]) ** 2 + (seg[-1][1] - end[1]) ** 2
-            if d1 < d0:
-                seg.reverse()
-        pts.extend(seg[:-1])
-        end = seg[-1]
-    return np.array(pts)
-
-
 def _to_xs(sk: Sketch):
     """Outer contours of a sketch as a Clipper cross-section (manifold3d)."""
-    import manifold3d as m
-    import numpy as np
-
-    loops = []
-    for f in sk.faces():                        # every contour counter-clockwise, so NonZero = union
-        lp = _wire_points(f.outer_wire(), 0.2)
-        x, y = lp[:, 0], lp[:, 1]
-        loops.append(lp if (x * np.roll(y, -1) - np.roll(x, -1) * y).sum() > 0 else lp[::-1])
-    return m.CrossSection([lp.tolist() for lp in loops], m.FillRule.NonZero) if loops else None
+    return sketch_to_xs(sk, keep_holes=False)
 
 
 def inset(sk: Sketch, d: float) -> Sketch | None:
@@ -486,23 +416,6 @@ def _grow_outline(sk: Sketch, border: float, foot: float, closing: float) -> Ske
     xs = xs.offset(border + closing, m.JoinType.Round, circular_segments=40)
     xs = xs.offset(-closing, m.JoinType.Round, circular_segments=40).simplify(0.05)
     return _from_xs(xs)
-
-
-def _from_xs(xs) -> Sketch | None:
-    out = Sketch()
-    holes = []
-    for poly in xs.to_polygons():
-        pts = [(float(x), float(y)) for x, y in poly]
-        if len(pts) < 3:
-            continue
-        area = 0.5 * sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1]))
-        if area > 0:
-            out += _poly(*pts)
-        else:
-            holes.append(pts)
-    for h in holes:
-        out -= _poly(*h)
-    return Sketch(out.faces()) if out.faces() else None
 
 
 def effective_size(spec: ShapeSpec) -> float:

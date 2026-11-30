@@ -124,7 +124,10 @@ def _mesh_payload(part) -> dict:
             _MESH_CACHE.clear()
         _MESH_CACHE[id(src)] = (src, payload)
         hit = _MESH_CACHE[id(src)]
-    return {"name": part.name, "role": part.role, "color": part.color, "key_id": part.key_id} | hit[1]
+    out = {"name": part.name, "role": part.role, "color": part.color, "key_id": part.key_id} | hit[1]
+    if getattr(part, "explode", None):
+        out["explode"] = [float(v) for v in part.explode]
+    return out
 
 
 def preview(data: dict, policy_d: dict, pricing_d: dict) -> dict:

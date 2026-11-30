@@ -33,7 +33,9 @@ def _gather(res: BuildResult, exploded: bool, show_switches: bool):
             continue
         m = part_mesh(p, tol=0.05, ang=0.3)
         tri = m.triangles
-        if exploded:
+        if exploded and getattr(p, "explode", None):          # the part's own offset (multi-part generators)
+            tri = tri + np.array(p.explode, dtype=float)
+        elif exploded:
             tri = tri + np.array([0, 0, {"cap": 22.0, "legend": 22.0, "switch": 8.0, "stem": 8.0}.get(p.role, 0.0)])
         polys.append(tri)
         cols.append(np.repeat([to_rgb(p.color)], len(m.faces), axis=0))

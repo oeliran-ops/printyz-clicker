@@ -58,6 +58,13 @@ def tessellate(shape, tol: float = TOLERANCE, ang: float = ANGULAR_TOLERANCE) ->
     return Mesh(v, f[good])
 
 
+def from_manifold(man) -> Mesh:
+    """A manifold3d Manifold as a Mesh (generators that build with manifold3d instead of OCC)."""
+    m = man.to_mesh()
+    return Mesh(np.asarray(m.vert_properties, dtype=np.float64)[:, :3].copy(),
+                np.asarray(m.tri_verts, dtype=np.int64).copy())
+
+
 def mesh_health(mesh: Mesh) -> dict:
     import trimesh
 

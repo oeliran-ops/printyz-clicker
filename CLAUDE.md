@@ -1,6 +1,9 @@
 # PRINTYZ — guidance for Claude Code
 
-- Answer the user in **Hebrew**. Code, identifiers and commit messages in English.
+## שפה / Language
+- כל ההודעות וההסברים למשתמש — **רק בעברית**.
+- קוד, מזהים, שמות קבצים, פקודות והודעות commit נשארים **באנגלית**.
+
 - Clicker spec: `docs/SPEC.md` (the user's requirements, Hebrew; section numbers 1–55 are referenced in
   code/docs — the file itself is not in the repo). Architecture + status per spec section: `docs/ARCHITECTURE.md`.
   Website guide (run, deploy, email, payment): `docs/WEBSITE.md`. Adding a generator: `docs/GENERATORS.md`.

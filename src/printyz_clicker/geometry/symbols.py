@@ -390,7 +390,7 @@ def svg_sketch(path: str, normalise: bool = True) -> tuple[Sketch, list[str]]:
         total = xs if total is None else total + xs
     if total is None or total.is_empty():
         raise SvgImportError("לא נמצאו צורות מלאות בקובץ. / no filled shapes found.")
-    from .shape_clicker import _from_xs
+    from .xsection import xs_to_sketch as _from_xs
 
     sk = _from_xs(total.simplify(1e-3))
     if sk is None:
