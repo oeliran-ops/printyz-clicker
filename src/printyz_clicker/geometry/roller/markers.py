@@ -66,19 +66,19 @@ class MarkerProfile:
 POSCA_PC8K = MarkerProfile(
     id="posca-pc8k",
     name="Posca PC-8K",
-    body_d=24.04,            # MEASURED (caliper; JetPens lists 24.1)
-    # 115.22 MEASURED cap off with the factory chisel tip; the tip is cut flat by 2.0 (VERIFY), so as used:
+    body_d=24.04,            # MEASURED (caliper 24.04 / 24.01 at the front band; JetPens lists 24.1)
+    # 115.22 MEASURED cap off with the factory chisel tip; the chisel is cut flat by ~2 mm (VERIFY):
     length=115.22 - 2.0,
-    collar_d=20.0,           # VERIFY (photo estimate)
-    collar_len=15.0,         # VERIFY (photo estimate)
-    neck_d=12.5,             # VERIFY (photo estimate)
-    neck_len=10.0,           # VERIFY (photo estimate)
-    tip_width=7.69,          # MEASURED (nominal 8.0)
-    tip_thickness=4.0,       # VERIFY
-    tip_protrusion=6.0,      # VERIFY: after cutting the chisel flat
+    collar_d=20.27,          # MEASURED: the narrower glossy part in front of the body
+    collar_len=15.5,         # VERIFY: from the side photo with the caliper scale (+-1 mm)
+    neck_d=12.48,            # MEASURED: the narrow neck the tip comes out of
+    neck_len=9.0,            # VERIFY: from the side photo with the caliper scale (+-1 mm)
+    tip_width=8.00,          # MEASURED without pressing (7.69 when the soft tip was squeezed)
+    tip_thickness=6.90,      # MEASURED: the tip's narrow side (along the rolling direction)
+    tip_protrusion=5.0,      # VERIFY: ~7 from the photo, minus the ~2 mm cut; the rear cap absorbs the rest
     inks=(("שחור", "#1A1A1A"),),
     notes="Chisel tip cut flat by the shop. Capped length 122.60 MEASURED.",
-    measured=("body_d", "tip_width"),
+    measured=("body_d", "collar_d", "neck_d", "tip_width", "tip_thickness"),
 )
 
 MARKERS: dict[str, MarkerProfile] = {POSCA_PC8K.id: POSCA_PC8K}

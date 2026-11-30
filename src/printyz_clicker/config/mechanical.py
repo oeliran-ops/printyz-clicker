@@ -217,12 +217,19 @@ class RollerSpec:
     thread_clearance: float = 0.40  # VERIFY: radial clearance between male and female thread
     thread_length: float = 10.0     # VERIFY: engaged thread length (3+ turns)
     thread_root_wall: float = 1.6   # VERIFY: tube wall under the male thread root
-    bearing_od: float = 22.0        # 608ZZ: 8 x 22 x 7 mm (standard part)
-    bearing_id: float = 8.0
-    bearing_width: float = 7.0
-    bearing_press: float = 0.05     # VERIFY: bearing seat = OD + this (printed holes come out small)
-    bearing_lip: float = 1.2        # VERIFY: lip that stops the bearing (radial, on the outer ring face)
-    bearing_spacer_d: float = 11.0  # VERIFY: boss on the fork arm that touches only the inner ring
+    # wheel = hub (honeycomb web, turns on the pin) + sleeve (the customer's design, printed separately,
+    # keyed onto the hub's rim; the fork arms keep it from sliding off)
+    sleeve_wall: float = 1.6        # VERIFY: sleeve wall under the relief
+    relief: float = 1.5             # VERIFY: relief height of the design on the sleeve
+    sleeve_fit: float = 0.15        # VERIFY: radial clearance sleeve <-> hub rim (snug; TPU can be tighter)
+    hub_rim: float = 1.6            # VERIFY: hub rim thickness
+    hub_keys: int = 6               # lugs on the hub rim / slots in the sleeve (stop the sleeve turning)
+    hub_key_w: float = 3.0          # VERIFY: lug width (tangential)
+    hub_key_h: float = 1.0          # VERIFY: lug height (radial, into the sleeve)
+    hub_web: float = 1.0            # VERIFY: honeycomb wall thickness
+    hub_cell: float = 5.0           # VERIFY: honeycomb cell size (across flats)
+    hub_boss_wall: float = 2.5      # VERIFY: material around the axle hole
+    hub_boss_extra: float = 0.2     # the boss stands out this much on each side: only it touches the fork
     pin_d: float = 7.90             # VERIFY: printed axle pin through the 608 (8 mm bore)
     pin_head_d: float = 12.0        # VERIFY
     pin_head_h: float = 1.6         # VERIFY
