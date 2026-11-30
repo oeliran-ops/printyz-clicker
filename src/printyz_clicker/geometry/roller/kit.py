@@ -1,0 +1,381 @@
+"""The roller stamp kit around a bought paint marker: head with fork, handle, rear cap, axle pin, a plain
+wheel (bearing 608ZZ), and a see-through marker for the preview. Built with manifold3d.
+
+Assembly frame (`layout`): Z runs along the marker, from the back towards the wheel; z = 0 is the head's
+rear face. The marker's body shoulder sits on a 45 deg seat in the head (that fixes where the tip is),
+the handle screws into the head until its grip shoulder meets the head, and the rear cap screws onto
+the handle and presses the marker forward. The tip passes through a window in the head's front wall
+(the window keys the flat tip across the wheel). The wheel turns on a 608ZZ on a pin that slides
+`axle_slot` along the marker axis in the fork: pressing the stamp on paper pushes the wheel into the
+tip, stopped at `tip_preload`.
+
+Every printed part is also kept in its print orientation (Part.local): head, handle and cap stand on
+their ends (threads vertical), the wheel lies flat (relief on the side wall), the pin stands on its head.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from ...config.mechanical import ROLLER, RollerSpec
+from ...export.mesh import Mesh, from_manifold
+from ..builder import Part
+from . import threads
+from .markers import MARKERS, MarkerProfile
+
+SEG = 120                      # facets of round features
+
+
+# ---------------------------------------------------------------------------------------- layout
+@dataclass
+class KitLayout:
+    """Every position and size the parts are built from (mm, assembly frame). Pure arithmetic, so the
+    mechanics (tip preload, paper clearance) can be checked and tested without building geometry."""
+
+    marker: MarkerProfile
+    spec: RollerSpec
+    wheel_d: float                  # wheel face diameter (top of the relief)
+    wheel_w: float
+    # radii
+    r_body_bore: float = 0.0
+    r_collar_bore: float = 0.0
+    r_neck_bore: float = 0.0
+    t_root: float = 0.0             # male thread root radius (handle)
+    t_major: float = 0.0
+    r_head: float = 0.0             # head outer radius
+    r_nose: float = 0.0             # head outer radius around the neck
+    # positions along the axis
+    thread_len: float = 0.0
+    z_shoulder: float = 0.0         # the marker body's front shoulder
+    z_collar_end: float = 0.0
+    z_neck_end: float = 0.0
+    z_face: float = 0.0             # head front face (tip window)
+    z_tip: float = 0.0              # tip end
+    z_axle: float = 0.0             # axle at the rear end of its slot (pressed on paper)
+    z_back: float = 0.0             # marker back end
+    z_handle_rear: float = 0.0
+    fork_gap: float = 0.0
+    slot_r: float = 0.0
+    arm_half_y: float = 0.0
+    z_arm_end: float = 0.0
+    window: tuple = (0.0, 0.0)      # (across the wheel, along the rolling direction)
+
+    @property
+    def tip_out(self) -> float:
+        """How far the tip sticks out of the head's front face."""
+        return self.z_tip - self.z_face
+
+    @property
+    def circumference(self) -> float:
+        return math.pi * self.wheel_d
+
+
+def compute_layout(marker: MarkerProfile, wheel_d: float | None = None, spec: RollerSpec = ROLLER) -> KitLayout:
+    s, mk = spec, marker
+    L = KitLayout(marker=mk, spec=s, wheel_d=float(wheel_d or mk.default_diameter), wheel_w=mk.wheel_width)
+    L.r_body_bore = (mk.body_d + s.marker_clearance) / 2
+    L.r_collar_bore = (mk.collar_d + s.marker_clearance) / 2
+    L.r_neck_bore = (mk.neck_d + s.marker_clearance) / 2
+    L.t_root = L.r_body_bore + s.thread_root_wall
+    L.t_major = L.t_root + s.thread_depth
+    L.r_head = L.t_major + s.thread_clearance + s.wall
+    L.thread_len = s.thread_length
+    # head: female thread (+1 free), 45 deg cone down to the body bore, 4 mm of body guide, body seat
+    seat_start = L.thread_len + 1.0 + (L.t_root + s.thread_clearance - L.r_body_bore)
+    L.z_shoulder = seat_start + 4.0 + (L.r_body_bore - mk.body_d / 2)      # where the 45 deg seat meets the body
+    L.z_collar_end = L.z_shoulder + mk.collar_len
+    L.z_neck_end = L.z_collar_end + mk.neck_len
+    L.window = (mk.tip_width + s.tip_window, mk.tip_thickness + s.tip_window)
+    r_window = math.hypot(*L.window) / 2
+    L.z_face = L.z_neck_end + max(0.0, L.r_neck_bore - r_window) + s.front_wall
+    L.z_tip = L.z_neck_end + mk.tip_protrusion
+    L.r_nose = L.r_neck_bore + s.wall
+    L.z_back = L.z_shoulder - mk.body_len
+    L.z_handle_rear = L.z_back + s.cap_push
+    # wheel and fork
+    L.z_axle = L.z_tip + L.wheel_d / 2 - s.tip_preload
+    L.fork_gap = L.wheel_w + 2 * s.fork_side_gap
+    L.slot_r = s.pin_d / 2 + s.fit
+    L.arm_half_y = L.slot_r + s.fork_margin
+    L.z_arm_end = L.z_axle + s.axle_slot
+    return L
+
+
+def check_layout(L: KitLayout) -> tuple[list[str], list[str]]:
+    """(errors, warnings) of the mechanics, in Hebrew / English."""
+    s, mk = L.spec, L.marker
+    errors, warnings = [], []
+    if L.tip_out < 1.0:
+        errors.append(f"הקצה בולט רק {L.tip_out:.2f} מ״מ מהראש (צריך 1 לפחות). / tip sticks out {L.tip_out:.2f} mm")
+    if L.window[0] > L.fork_gap:
+        errors.append("קצה הטוש רחב מהמזלג. / tip wider than the fork gap")
+    if L.wheel_d / 2 - s.tip_preload < s.bearing_od / 2 + 2.0:
+        errors.append("הגלגל קטן מדי למסב 608. / wheel too small for a 608 bearing")
+    if L.fork_gap - s.bearing_width < 0.4:
+        errors.append("אין מקום לגלגל במזלג. / no room for the wheel in the fork")
+    clear = paper_clearance(L)
+    for ang, c in clear.items():
+        if c < s.min_paper_clearance:
+            errors.append(f"בזווית {ang:g}° הראש נוגע בנייר ({c:.1f} מ״מ). / head touches paper at {ang:g} deg")
+    if mk.unverified():
+        warnings.append("מידות טוש לא מאומתות: " + ", ".join(mk.unverified()) + " / unverified marker sizes")
+    return errors, warnings
+
+
+def _head_silhouette(L: KitLayout) -> list[tuple[float, float]]:
+    """(y, z) points of the head + fork outline in the plane the wheel rolls in (both sides)."""
+    pts = []
+    for y, z in ((L.r_head, 0.0), (L.r_head, L.z_collar_end), (L.r_nose, L.z_collar_end + L.r_head - L.r_nose),
+                 (L.r_nose, L.z_face)):
+        pts += [(y, z), (-y, z)]
+    for k in range(25):                          # rounded arm ends around the slot's front end
+        a = math.pi * k / 24
+        pts.append((L.arm_half_y * math.cos(a), L.z_arm_end + L.arm_half_y * math.sin(a)))
+    return pts
+
+
+def paper_clearance(L: KitLayout, angles=None) -> dict[float, float]:
+    """Smallest gap between the head / fork and the paper, with the wheel on the paper and the marker
+    at each angle to the paper (degrees; 90 = upright). The wheel is pressed into the tip (axle at the
+    rear of its slot), the worst case."""
+    angles = angles or [a for a in range(int(L.spec.work_angles[0]), int(L.spec.work_angles[1]) + 1, 5)]
+    R = L.wheel_d / 2
+    out = {}
+    for ang in angles:
+        b = math.radians(90 - ang)
+        worst = R
+        for sgn in (1, -1):
+            n = (sgn * math.sin(b), math.cos(b))             # from the wheel centre to the contact point
+            reach = max((y * n[0] + (z - L.z_axle) * n[1]) for y, z in _head_silhouette(L))
+            worst = min(worst, R - reach)
+        out[float(ang)] = worst
+    return out
+
+
+# ---------------------------------------------------------------------------------------- geometry
+def _m():
+    import manifold3d as m
+
+    return m
+
+
+def _rev(profile_rz):
+    m = _m()
+    return m.CrossSection([profile_rz], m.FillRule.Positive).revolve(SEG)
+
+
+def _cyl(r: float, z0: float, z1: float):
+    return _m().Manifold.cylinder(z1 - z0, r, r, SEG).translate((0, 0, z0))
+
+
+def _yz_extrude(xs, x0: float, x1: float):
+    """Extrude a cross-section drawn in (y, z) along x from x0 to x1."""
+    solid = xs.extrude(x1 - x0)                         # (y, z, x) as built
+    # map (a, b, c) -> (x=c+x0, y=a, z=b)
+    return solid.warp_batch(lambda v: np.c_[np.asarray(v)[:, 2] + x0, np.asarray(v)[:, 0], np.asarray(v)[:, 1]])
+
+
+def head(L: KitLayout):
+    m, s = _m(), L.spec
+    outer = _rev([(0, 0), (L.r_head, 0), (L.r_head, L.z_collar_end),
+                  (L.r_nose, L.z_collar_end + (L.r_head - L.r_nose)), (L.r_nose, L.z_face), (0, L.z_face)])
+    # fork arms (with bosses that touch only the bearing's inner ring)
+    gx = L.fork_gap / 2
+    arms = []
+    for sgn in (1, -1):
+        bar = (m.CrossSection.square((2 * L.arm_half_y, L.z_arm_end - L.z_collar_end)).translate((-L.arm_half_y, L.z_collar_end))
+               + m.CrossSection.circle(L.arm_half_y, SEG).translate((0, L.z_arm_end)))
+        x0, x1 = (gx, gx + s.fork_arm) if sgn > 0 else (-gx - s.fork_arm, -gx)
+        arms.append(_yz_extrude(bar, x0, x1))
+        boss = (m.CrossSection.circle(s.bearing_spacer_d / 2, SEG).translate((0, L.z_axle))
+                + m.CrossSection.circle(s.bearing_spacer_d / 2, SEG).translate((0, L.z_arm_end))).hull()
+        bt = (L.fork_gap - s.bearing_width) / 2
+        bx0, bx1 = (gx - bt, gx + 0.01) if sgn > 0 else (-gx - 0.01, -gx + bt)
+        arms.append(_yz_extrude(boss, bx0, bx1))
+    body = m.Manifold.batch_boolean([outer] + arms, m.OpType.Add)
+    # inside: female thread, 45 deg cone to the body bore, body seat, collar, neck, front wall + window
+    rf = L.t_root + s.thread_clearance          # female thread minor radius
+    z1 = L.thread_len + 1.0
+    z2 = z1 + (rf - L.r_body_bore)
+    zs = L.z_shoulder - (L.r_body_bore - L.marker.body_d / 2)              # seat cone starts
+    zc = zs + (L.r_body_bore - L.r_collar_bore)
+    zn = L.z_collar_end + (L.r_collar_bore - L.r_neck_bore)
+    rw = math.hypot(*L.window) / 2
+    zw = L.z_neck_end + max(0.0, L.r_neck_bore - rw)
+    bore = _rev([(0, -0.1), (rf, -0.1), (rf, z1), (L.r_body_bore, z2), (L.r_body_bore, zs),
+                 (L.r_collar_bore, zc), (L.r_collar_bore, L.z_collar_end), (L.r_neck_bore, zn),
+                 (L.r_neck_bore, L.z_neck_end), (min(rw, L.r_neck_bore), zw), (0, zw)])
+    thread = threads.female_cut(L.t_root, s.thread_depth, s.thread_pitch, z1 + 0.1, s.thread_clearance, s.fit / 2)
+    win = m.Manifold.cube((L.window[0], L.window[1], L.z_face - zw + 2.0), True).translate((0, 0, (zw + L.z_face) / 2))
+    slot = _stadium_slot(L)
+    return body - m.Manifold.batch_boolean([bore, thread.translate((0, 0, -0.1)), win, slot], m.OpType.Add)
+
+
+def _stadium_slot(L: KitLayout):
+    m = _m()
+    xs = (m.CrossSection.circle(L.slot_r, SEG).translate((0, L.z_axle))
+          + m.CrossSection.circle(L.slot_r, SEG).translate((0, L.z_arm_end))).hull()
+    w = L.fork_gap / 2 + L.spec.fork_arm + 1.0
+    return _yz_extrude(xs, -w, w)
+
+
+def handle(L: KitLayout):
+    """Tube around the marker body with a male thread at both ends; its grip shoulder stops at the head."""
+    m, s = _m(), L.spec
+    zf, zr = L.thread_len, L.z_handle_rear
+    grip_r = L.t_major
+    front = threads.male_thread(L.t_root, s.thread_depth, s.thread_pitch, L.thread_len).translate((0, 0, 0.0))
+    rear = threads.male_thread(L.t_root, s.thread_depth, s.thread_pitch, L.thread_len).translate((0, 0, zr))
+    grip = _cyl(grip_r, zr + L.thread_len, 0.0)
+    tube = m.Manifold.batch_boolean([front, rear, grip], m.OpType.Add)
+    return tube - _cyl(L.r_body_bore, zr - 1, zf + 1)
+
+
+def cap(L: KitLayout):
+    """Closed cup with a female thread; its floor presses the marker's back end (which sticks out of the
+    handle by cap_push) before the cap's rim reaches the handle's grip shoulder."""
+    s = L.spec
+    zr = L.z_handle_rear
+    z_floor = zr - s.cap_push                       # inner face of the floor = the marker's back end
+    z_open = zr + L.thread_len - 0.5                # stops 0.5 short of the grip shoulder
+    outer = _cyl(L.r_head, z_floor - s.wall, z_open)
+    cavity = _cyl(L.r_body_bore + 0.4, z_floor, zr + 0.01)
+    length = z_open - zr + 0.2
+    # the hole opens towards +z; turned 180 deg about x (a mirror would reverse the thread's hand)
+    thread = threads.female_cut(L.t_root, s.thread_depth, s.thread_pitch, length, s.thread_clearance, s.fit / 2)
+    # turned about the axis so its helix meets the handle's thread at this height (as if screwed on)
+    phase = -360.0 * (z_open - zr) / s.thread_pitch
+    thread = thread.rotate((180, 0, 0)).rotate((0, 0, phase)).translate((0, 0, z_open))
+    return outer - (cavity + thread)
+
+
+def wheel_blank(L: KitLayout, face_r: float | None = None):
+    """Plain wheel (axis along z, centred): a ring with a 608 seat and a lip on one side."""
+    m, s = _m(), L.spec
+    R = face_r or L.wheel_d / 2
+    seat = (s.bearing_od + s.bearing_press) / 2
+    w = L.wheel_w
+    ring = _cyl(R, -w / 2, w / 2) - _cyl(seat, -w / 2 - 1, w / 2 + 1)
+    lip_t = max(0.3, w - s.bearing_width)
+    lip = _cyl(seat + 0.01, -w / 2, -w / 2 + lip_t) - _cyl(seat - s.bearing_lip, -w / 2 - 1, w / 2 + 1)
+    return ring + lip
+
+
+def pin(L: KitLayout):
+    s = L.spec
+    shaft = L.fork_gap + 2 * s.fork_arm + s.pin_clip_h + 0.5
+    return _cyl(s.pin_head_d / 2, 0, s.pin_head_h) + _cyl(s.pin_d / 2, 0, s.pin_head_h + shaft)
+
+
+def pin_clip(L: KitLayout):
+    s = L.spec
+    return _cyl(s.pin_head_d / 2, 0, s.pin_clip_h) - _cyl((s.pin_d - s.pin_clip_press) / 2, -1, s.pin_clip_h + 1)
+
+
+def marker_ghost(L: KitLayout):
+    m, mk = _m(), L.marker
+    body = _rev([(0, L.z_back), (mk.body_d / 2, L.z_back), (mk.body_d / 2, L.z_shoulder),
+                 (mk.collar_d / 2, L.z_shoulder), (mk.collar_d / 2, L.z_collar_end),
+                 (mk.neck_d / 2, L.z_collar_end), (mk.neck_d / 2, L.z_neck_end), (0, L.z_neck_end)])
+    tip = m.Manifold.cube((mk.tip_width, mk.tip_thickness, mk.tip_protrusion), True).translate(
+        (0, 0, L.z_neck_end + mk.tip_protrusion / 2))
+    return body + tip
+
+
+# ---------------------------------------------------------------------------------------- result
+@dataclass
+class KitResult:
+    layout: KitLayout
+    parts: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    errors: list = field(default_factory=list)
+    solids: dict = field(default_factory=dict, repr=False)   # manifolds in the assembly frame (checks)
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+    def printable_parts(self) -> list:
+        return [p for p in self.parts if p.printable]
+
+
+DISPLAY = (180.0, 0.0, 0.0)      # the assembly is shown wheel-down: rotate about x
+
+
+def _part(name: str, role: str, man_world, man_print, color: str, explode=(0, 0, 0), printable=True) -> Part:
+    shown = man_world.rotate(DISPLAY)
+    return Part(name, role, None, color, printable=printable, group=name, mesh=from_manifold(shown),
+                local=from_manifold(man_print) if man_print is not None else None, explode=tuple(explode))
+
+
+def _on_bed(man):
+    """Move so the lowest point is z = 0 (print orientation)."""
+    lo = man.bounding_box()[2]
+    return man.translate((0, 0, -lo))
+
+
+def build_kit(marker: MarkerProfile | str | None = None, wheel_d: float | None = None, wheel=None,
+              colors: dict | None = None, spec: RollerSpec = ROLLER, ghost: bool = True) -> KitResult:
+    """Every part of the kit. `wheel` (optional) is a ready wheel solid (axis along z, centred) - the
+    customer's design; without it a plain wheel is built (calibration)."""
+    mk = MARKERS[marker] if isinstance(marker, str) else (marker or next(iter(MARKERS.values())))
+    L = compute_layout(mk, wheel_d, spec)
+    res = KitResult(L)
+    res.errors, res.warnings = check_layout(L)
+    if res.errors:
+        return res
+    c = {"body": "#2B2B2B", "wheel": "#E53935", "pin": "#9AA0A6", "ghost": "#1A1A1A"} | (colors or {})
+    w = wheel if wheel is not None else wheel_blank(L)
+    hd, hn, cp = head(L), handle(L), cap(L)
+    pn, cl = pin(L), pin_clip(L)
+    # the wheel: axis along x in the assembly
+    w_world = w.rotate((0, 90, 0)).translate((0, 0, L.z_axle))
+    gx = L.fork_gap / 2 + spec.fork_arm
+    pin_world = pn.rotate((0, -90, 0)).translate((gx + spec.pin_head_h, 0, L.z_axle))
+    clip_world = cl.rotate((0, 90, 0)).translate((-gx - spec.pin_clip_h, 0, L.z_axle))
+    res.solids = {"head": hd, "handle": hn, "cap": cp, "wheel": w_world, "pin": pin_world, "pin_clip": clip_world,
+                  "marker": marker_ghost(L)}
+    res.parts = [
+        _part("head", "body", hd, _on_bed(hd), c["body"], (0, 0, 0)),
+        _part("handle", "body", hn, _on_bed(hn), c["body"], (0, 0, 45)),
+        _part("cap", "body", cp, _on_bed(cp), c["body"], (0, 0, 80)),
+        _part("wheel", "wheel", w_world, _on_bed(w), c["wheel"], (0, 0, -30)),
+        _part("pin", "pin", pin_world, _on_bed(pn), c["pin"], (35, 0, -30)),
+        _part("pin_clip", "pin", clip_world, _on_bed(cl), c["pin"], (-35, 0, -30)),
+    ]
+    if ghost:
+        res.parts.append(_part("marker", "ghost", marker_ghost(L), None, c["ghost"], (0, 0, 20), printable=False))
+    return res
+
+
+def calibration_parts(marker: MarkerProfile | str | None = None, spec: RollerSpec = ROLLER) -> KitResult:
+    """Small fit tests to print before the kit: marker in the bore + male thread, female thread,
+    bearing seat in a wheel ring, the tip window, and the pin with its clip."""
+    m = _m()
+    mk = MARKERS[marker] if isinstance(marker, str) else (marker or next(iter(MARKERS.values())))
+    L = compute_layout(mk, None, spec)
+    res = KitResult(L)
+    s = spec
+    male = (threads.male_thread(L.t_root, s.thread_depth, s.thread_pitch, L.thread_len)
+            + _cyl(L.t_major, L.thread_len, L.thread_len + 4.0)) - _cyl(L.r_body_bore, -1, L.thread_len + 5)
+    female = _cyl(L.r_head, 0, L.thread_len + 1.0) - threads.female_cut(
+        L.t_root, s.thread_depth, s.thread_pitch, L.thread_len + 1.2, s.thread_clearance, s.fit / 2).translate((0, 0, -0.1))
+    ring = wheel_blank(L, face_r=s.bearing_od / 2 + 3.0)
+    rw = math.hypot(*L.window) / 2
+    plate = _cyl(max(L.r_nose, rw + 2.5), 0, s.front_wall) - m.Manifold.cube(
+        (L.window[0], L.window[1], 10), True)
+    parts = [("cal_thread_male", male), ("cal_thread_female", female), ("cal_bearing_seat", ring),
+             ("cal_tip_window", plate), ("cal_pin", pin(L)), ("cal_pin_clip", pin_clip(L))]
+    xs = 0.0
+    for name, man in parts:
+        bb = man.bounding_box()
+        width = bb[3] - bb[0]
+        placed = _on_bed(man).translate((xs - bb[0], -(bb[1] + bb[4]) / 2, 0))
+        res.parts.append(Part(name, "body", None, "#2B2B2B", group=name, mesh=from_manifold(placed),
+                              local=from_manifold(_on_bed(man))))
+        xs += width + 8.0
+    res.warnings = check_layout(L)[1]
+    return res

@@ -2,6 +2,8 @@
 
 Examples:
   printyz build --text "שלום" --mode flush --out Projects
+  printyz roller-kit --marker posca-pc8k --out out            (roller stamp kit)
+  printyz roller-kit --marker posca-pc8k --calibration --out out
   printyz build --text Daniel --layout grid --rows 2 --cols 3 --keychain top
   printyz build --project Projects/Shalom/Shalom.printyz.json
 """
@@ -74,7 +76,14 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--legend-color", default="#FFFFFF")
     b.add_argument("--out", default="Projects")
     b.add_argument("--no-preview", action="store_true")
+    k = sub.add_parser("roller-kit", help="build the roller stamp kit (or its calibration parts) and export it")
+    k.add_argument("--marker", default="posca-pc8k")
+    k.add_argument("--diameter", type=float, help="wheel face diameter (mm)")
+    k.add_argument("--calibration", action="store_true", help="small fit tests instead of the kit")
+    k.add_argument("--out", default="out")
     a = ap.parse_args(argv)
+    if a.cmd == "roller-kit":
+        return _roller_kit(a)
 
     from .export.exporter import export_all
     from .validation.checks import validate
@@ -93,6 +102,24 @@ def main(argv: list[str] | None = None) -> int:
     print(report.to_markdown())
     print(f"→ {folder}  ({time.time() - t0:.1f}s)")
     return 0 if report.passed else 1
+
+
+def _roller_kit(a) -> int:
+    from .geometry.roller.export import export_kit
+    from .geometry.roller.kit import build_kit, calibration_parts
+
+    t0 = time.time()
+    res = calibration_parts(a.marker) if a.calibration else build_kit(a.marker, a.diameter)
+    for w in res.warnings:
+        print("!", w)
+    if not res.ok:
+        print("\n".join(res.errors))
+        return 2
+    name = f"{a.marker}-{'calibration' if a.calibration else 'kit'}"
+    out = export_kit(res, Path(a.out) / name, name)
+    print(out["report"].to_markdown())
+    print(f"→ {Path(a.out) / name}  ({time.time() - t0:.1f}s)")
+    return 0 if out["passed"] else 1
 
 
 if __name__ == "__main__":

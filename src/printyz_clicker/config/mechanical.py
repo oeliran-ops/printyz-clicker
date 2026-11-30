@@ -201,3 +201,43 @@ class ShapeClickerSpec:
 
 
 SHAPE_CLICKER = ShapeClickerSpec()
+
+
+@dataclass(frozen=True)
+class RollerSpec:
+    """Marker-fed roller stamp: the fixed kit (head with fork, handle, rear cap, axle pin) around a bought
+    paint marker, and the wheel the customer designs. The marker's own sizes live in its MarkerProfile
+    (geometry/roller/markers.py); everything here is shared by all markers."""
+
+    fit: float = 0.30               # VERIFY: general clearance for printed sliding fits (per side)
+    marker_clearance: float = 0.60  # VERIFY: bore = marker diameter + this (total, not per side)
+    wall: float = 2.4               # VERIFY: minimum wall of the head / handle / cap
+    thread_pitch: float = 3.0       # VERIFY: printed trapezoidal thread (head <-> handle, handle <-> cap)
+    thread_depth: float = 1.2       # VERIFY: radial depth of the thread
+    thread_clearance: float = 0.40  # VERIFY: radial clearance between male and female thread
+    thread_length: float = 10.0     # VERIFY: engaged thread length (3+ turns)
+    thread_root_wall: float = 1.6   # VERIFY: tube wall under the male thread root
+    bearing_od: float = 22.0        # 608ZZ: 8 x 22 x 7 mm (standard part)
+    bearing_id: float = 8.0
+    bearing_width: float = 7.0
+    bearing_press: float = 0.05     # VERIFY: bearing seat = OD + this (printed holes come out small)
+    bearing_lip: float = 1.2        # VERIFY: lip that stops the bearing (radial, on the outer ring face)
+    bearing_spacer_d: float = 11.0  # VERIFY: boss on the fork arm that touches only the inner ring
+    pin_d: float = 7.90             # VERIFY: printed axle pin through the 608 (8 mm bore)
+    pin_head_d: float = 12.0        # VERIFY
+    pin_head_h: float = 1.6         # VERIFY
+    pin_clip_h: float = 1.6         # VERIFY: press-on cap on the other end of the pin
+    pin_clip_press: float = 0.15    # VERIFY: cap hole = pin_d - this (press fit)
+    axle_slot: float = 2.0          # VERIFY: the axle slides this far along the marker axis (self-seating)
+    tip_preload: float = 0.5        # VERIFY: the tip is pressed this far into the relief at the slot's end
+    fork_side_gap: float = 0.5      # VERIFY: wheel <-> fork arm (each side); fork gap = wheel width + 2x
+    fork_arm: float = 3.5           # VERIFY: fork arm thickness
+    fork_margin: float = 3.0        # VERIFY: arm material around the axle slot
+    tip_window: float = 0.4         # VERIFY: window in the head's front wall = tip size + this (keys the tip)
+    front_wall: float = 2.0         # VERIFY: head front wall the tip passes through
+    min_paper_clearance: float = 1.0  # only the wheel may touch the paper, with this margin
+    work_angles: tuple = (30.0, 90.0)  # degrees between marker axis and paper that must work
+    cap_push: float = 0.5           # the marker's back end sticks out of the handle this far (cap presses it)
+
+
+ROLLER = RollerSpec()

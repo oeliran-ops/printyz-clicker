@@ -38,7 +38,8 @@ def _gather(res: BuildResult, exploded: bool, show_switches: bool):
         elif exploded:
             tri = tri + np.array([0, 0, {"cap": 22.0, "legend": 22.0, "switch": 8.0, "stem": 8.0}.get(p.role, 0.0)])
         polys.append(tri)
-        cols.append(np.repeat([to_rgb(p.color)], len(m.faces), axis=0))
+        col = "#C8CCD2" if p.role == "ghost" else p.color          # see-through stand-ins drawn light
+        cols.append(np.repeat([to_rgb(col)], len(m.faces), axis=0))
     return np.concatenate(polys), np.concatenate(cols)
 
 
