@@ -25,6 +25,7 @@ This repo is the whole site printyz.co.il plus the desktop clicker studio. Both 
 | `  ui/` | Desktop studio (PySide6) — name clicker only |
 | `src/printyz_web/` | Website (FastAPI + Jinja2, plain JS, three.js) |
 | `  app.py` | Routes: pages, configurator API, orders, admin |
+| `  generators/` | Registry of generators (one entry per designed product): order file, label, colours, menu |
 | `  engine.py`, `shape.py` | Per-product server logic (sanitize → build → preview / order file), run in a process pool |
 | `  pricing.py`, `palette.py`, `notify.py`, `settings.py`, `db.py` | Prices, colours, email / WhatsApp, env settings, SQLite |
 | `  templates/`, `static/js/` | Pages; `viewer.js` (shared 3D viewer), `ui.js` (shared helpers), one JS file per generator |

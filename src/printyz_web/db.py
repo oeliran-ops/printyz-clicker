@@ -197,7 +197,7 @@ class _Stats:
             c.execute("INSERT INTO visits(day,path,visitor,ref,mobile) VALUES(?,?,?,?,?)",
                       (day, path[:120], visitor, ref[:120], int(mobile)))
 
-    def stats(self, since: str) -> dict:
+    def stats(self, since: str, designer_paths: tuple | list = ("/clicker",)) -> dict:
         with self.conn() as c:
             q = lambda sql: [dict(r) for r in c.execute(sql, (since,)).fetchall()]   # noqa: E731
             days = q("SELECT day, COUNT(*) AS views, COUNT(DISTINCT visitor) AS visitors FROM visits "
@@ -208,8 +208,9 @@ class _Stats:
                      "GROUP BY ref ORDER BY visitors DESC LIMIT 10")
             dev = q("SELECT mobile, COUNT(DISTINCT visitor||day) AS visitors FROM visits WHERE day>=? GROUP BY mobile")
             tot = c.execute("SELECT COUNT(*), COUNT(DISTINCT visitor||day) FROM visits WHERE day>=?", (since,)).fetchone()
-            designers = c.execute("SELECT COUNT(DISTINCT visitor||day) FROM visits WHERE day>=? AND path LIKE '/clicker%'",
-                                  (since,)).fetchone()[0]
+            like = " OR ".join("path LIKE ?" for _ in designer_paths) or "0"
+            designers = c.execute(f"SELECT COUNT(DISTINCT visitor||day) FROM visits WHERE day>=? AND ({like})",
+                                  (since, *(p + "%" for p in designer_paths))).fetchone()[0]
             import time as _t
             ts = _t.mktime(_t.strptime(since, "%Y-%m-%d"))
             orders = c.execute("SELECT COUNT(*) FROM orders WHERE created>=?", (ts,)).fetchone()[0]

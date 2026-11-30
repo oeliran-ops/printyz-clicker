@@ -20,7 +20,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from printyz_clicker.config.customer_policy import CustomerPolicy, FilamentColor
 from printyz_clicker.edition import policy_path
 
-from . import engine, notify, shape
+from . import engine, generators, notify, shape
 from .db import DB, STATUSES
 from .pricing import PricingRules
 from .settings import Settings
@@ -124,6 +124,8 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
 
     tpl.env.globals["asset"] = asset
     tpl.env.globals["order_label"] = order_label
+    tpl.env.globals["color_labels"] = color_labels
+    tpl.env.globals["generator_of"] = generators.for_order
     tpl.env.filters["datetime"] = lambda t: time.strftime("%d/%m/%Y %H:%M", time.localtime(t))
     app.state.db, app.state.settings, app.state.pool = db, s, pool
 
@@ -151,6 +153,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         ctx.setdefault("contact", db.get("contact", {}))
         ctx.setdefault("pricing", db.get("pricing", {}))
         ctx.setdefault("base_url", s.base_url)
+        ctx.setdefault("nav_generators", generators.nav_items(db))
         return tpl.TemplateResponse(request, name, ctx)
 
     # ======================================================================== public pages
@@ -332,6 +335,11 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
 
     recent_orders: dict[str, tuple[float, dict]] = {}
 
+    def generator_ctx() -> dict:
+        """The shop settings a generator's geometry worker needs (picklable, never from the browser)."""
+        return {"policy": db.get("policy"), "pricing": pricing(), "icons": icon_library(),
+                "features": db.get("shape_features", {})}
+
     @app.post("/api/orders")
     async def api_order(request: Request, background: BackgroundTasks):
         body = await request.json()
@@ -354,13 +362,9 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         if dedupe in recent_orders and db.order_by_token(recent_orders[dedupe][1]["track_url"].rsplit("/", 1)[1]):
             return recent_orders[dedupe][1]
         tmp = s.data_dir / "orders" / f"tmp-{secrets.token_hex(8)}.printyz-order"
-        if body.get("product") == "shape":
-            design = dict(body.get("design") or {}) | {"_features": db.get("shape_features", {})}
-            res = await in_pool(shape.make_order_file, design, db.get("policy"), pricing(),
-                                icon_library(), customer, str(tmp), lane=visitor_lane(request))
-        else:
-            res = await in_pool(engine.make_order_file, body.get("design") or {}, db.get("policy"), pricing(),
-                                customer, str(tmp))
+        gen = generators.get(body.get("product"))
+        res = await in_pool(generators.make_order_file, gen.id, body.get("design") or {}, generator_ctx(),
+                            customer, str(tmp), lane=visitor_lane(request))
         if res["errors"]:
             tmp.unlink(missing_ok=True)
             raise HTTPException(400, " ".join(res["errors"]))
@@ -409,7 +413,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                 note = "מצורף קובץ <b>מוכן להדפסה ב־Bambu Studio</b> (.3mf: פלטה 1 גוף, פלטה 2 כובעים)."
             except Exception:  # noqa: BLE001 - the order must still reach the owner
                 note = "את קובץ ההדפסה מורידים מדף ההזמנה בניהול."
-            if not is_shape(o):          # the desktop studio edits name clickers only
+            if generators.for_order(o).studio_editable:     # the desktop studio edits name clickers only
                 atts.append((bambu_name(o)[:-4] + ".printyz-order", order_file.read_bytes(), "application/zip"))
                 note += " מצורף גם קובץ עריכה לתוכנה במחשב."
             body = (f"<h2 style='margin:0'>הזמנה חדשה #{o['num']} ({o['ref']}) — ₪{o['price']:g}</h2>{img}"
@@ -489,7 +493,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         require_admin(request)
         days = max(1, min(365, days))
         since = time.strftime("%Y-%m-%d", time.localtime(time.time() - (days - 1) * 86400))
-        return admin_page(request, "admin/stats.html", st=db.stats(since), days=days)
+        return admin_page(request, "admin/stats.html", st=db.stats(since, generators.designer_paths()), days=days)
 
     @app.get("/admin/orders/{oid}", response_class=HTMLResponse)
     def admin_order(request: Request, oid: int):
@@ -855,16 +859,12 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
 
 
 def is_shape(o: dict) -> bool:
-    return (o.get("summary") or {}).get("product") == "shape"
+    return generators.for_order(o).id == "shape"
 
 
 def order_label(o: dict) -> str:
     """One readable line for any order (emails, admin, tracking page)."""
-    sm = o.get("summary") or {}
-    if sm.get("product") == "shape":
-        under = f" · בתחתית: “{sm['bottom_text']}”" if sm.get("bottom_text") else ""
-        return f"קליקר צורה {sm.get('shape', '')} {sm.get('size', 0):g} מ״מ — “{sm.get('text', '')}”{under}"
-    return f"קליקר “{sm.get('text', '')}” · {sm.get('key_count', '')} מקשים"
+    return generators.for_order(o).label(o.get("summary") or {})
 
 
 def style_line(o: dict) -> str:
@@ -879,9 +879,7 @@ def style_line(o: dict) -> str:
 
 
 def color_labels(o: dict) -> tuple:
-    if is_shape(o):
-        return (("body", "גוף"), ("cap", "משטח"), ("legend", "עיצוב"))
-    return (("body", "גוף"), ("cap", "כובעים"), ("legend", "אותיות"))
+    return generators.for_order(o).color_labels
 
 
 def __getattr__(name):            # `uvicorn printyz_web.app:app` creates the app lazily

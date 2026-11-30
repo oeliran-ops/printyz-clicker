@@ -8,7 +8,7 @@
   <div class="prose">
     <p><strong>מוצר:</strong> {{ order_label(o) }}</p>
     {% if o.summary.style %}<p><strong>סגנון:</strong> {{ o.summary.style }}{% if o.summary.font_name %} · גופן: {{ o.summary.font_name }}{% endif %}</p>{% endif %}
-    <p><strong>צבעים:</strong> גוף {{ o.summary.colors.body }} · {{ 'משטח' if o.summary.product == 'shape' else 'כובעים' }} {{ o.summary.colors.cap }} · {{ 'עיצוב' if o.summary.product == 'shape' else 'אותיות' }} {{ o.summary.colors.legend }}</p>
+    <p><strong>צבעים:</strong> {% for k, lab in color_labels(o) %}{{ lab }} {{ o.summary.colors[k] }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
     <p><strong>מחיר:</strong> ₪{{ '%g' % (o.final_price or o.price) }}</p>
     {% if o.status == 'approved' %}
       <div class="paybox">

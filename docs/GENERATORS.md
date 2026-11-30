@@ -3,8 +3,9 @@
 מחולל = עמוד שבו הלקוח מעצב מוצר, רואה תלת־ממד אמיתי ומזמין. היום קיימים: **קליקר שם**
 (`/clicker/name`) ו**קליקר צורה** (`/clicker/shape`). בעבודה: **רולר חותמת** (`/roller`), ואחריו **ליטופן**.
 
-> סטטוס: רישום המוצרים (`printyz_web/products/`) נבנה בשלב 1 של עבודת הרולר. עד אז הפיצול בין
-> המוצרים נמצא ב־`app.py` (`product == "shape"`). המדריך מתאר את המבנה שאליו עוברים.
+> הרישום: `src/printyz_web/generators/__init__.py` (`Generator`, `register`, `get`, `for_order`, `nav_items`).
+> כל הזמנה שומרת את מזהה המחולל ב־`summary["product"]`; משם נקבעים התווית, הצבעים, קובץ ההזמנה,
+> קובץ ההדפסה והתפריט. (השם "generators" ולא "products": "products" הם מוצרי הגלריה.)
 
 ## העיקרון
 השרת בונה את הגאומטריה האמיתית, והדפדפן רק מציג אותה. אותה תוצאת בנייה משמשת לתצוגה, לבדיקות,
@@ -14,7 +15,7 @@
 דפדפן (templates/<x>.html + static/js/<x>.js)
    │  POST /api/<x>/preview  {בחירות הלקוח}
    ▼
-products/<x>.py: sanitize() → build (geometry/<x>…) → validate → mesh payload + מחיר
+generators/<x>.py: sanitize() → build (geometry/<x>…) → validate → mesh payload + מחיר
    │  POST /api/orders {product: "<x>", design, customer}
    ▼
 make_order_file() → zip (.printyz-order) → טבלת orders → אימיילים → ניהול → Bambu 3MF
@@ -31,12 +32,13 @@ make_order_file() → zip (.printyz-order) → טבלת orders → אימייל�
    - טקסט: להשתמש בכלים המשותפים (bidi לעברית, מתאר עם חורים). לא כותבים אותם מחדש.
    - טקסט ארוך מדי מחזיר שגיאה ברורה בעברית. אף פעם לא מקצרים בשקט.
    - כל חלק מודפס עובר בדיקת הדפסה: גוף תקין, אטום ובעל נפח חיובי.
-2. **מוצר בשרת** — `src/printyz_web/products/<x>.py`
+2. **מוצר בשרת** — `src/printyz_web/generators/<x>.py`
    - `sanitize(data, policy)`: כל ערך מהדפדפן נבדק — גבולות, צבע מהמלאי, גופן מהרשימה.
    - `config()`, `preview()`, `make_order_file()`, `build_from_project()`.
    - `label(summary)`: שורה אחת קריאה להזמנה (ניהול, אימייל, מעקב), ו־`color_labels`.
    - מחיר: dataclass משלו שנשמר ב־`pricing["<x>"]` וניתן לעריכה בניהול. מחזיר `(total, lines)`.
-3. **רישום** — מוסיפים ל־`PRODUCTS` ב־`products/__init__.py`: שם, נתיב, תווית בתפריט ומתג הפעלה.
+3. **רישום** — `register(Generator(...))` בסוף `generators/<x>.py`, ולהוסיף את המודול ל־`_load()` ב־`generators/__init__.py`.
+   ב־`Generator`: מזהה, שם, נתיב, תפריט, `label`, `color_labels`, `make_order_file`, `build_from_project` ו־`enabled`.
    התפריט, ההזמנה, הניהול ו־Bambu עובדים משם.
 4. **עמוד** — `templates/<x>.html` (יורש מ־`base.html` וכולל את `_importmap.html`) ו־`static/js/<x>.js`
    שמשתמש ב־`pz-viewer` וב־`pz-ui`. העיצוב נשמר ב־`sessionStorage`.
@@ -58,5 +60,5 @@ make_order_file() → zip (.printyz-order) → טבלת orders → אימייל�
 |---|---|---|---|---|
 | קליקר שם | `/clicker/name` | `geometry/builder.py` | `engine.py` | באוויר |
 | קליקר צורה | `/clicker/shape` | `geometry/shape_clicker.py` | `shape.py` | באוויר |
-| רולר חותמת | `/roller` | `geometry/roller/` (ערכה קבועה + שרוול מעוצב) | `products/roller.py` | בתכנון |
+| רולר חותמת | `/roller` | `geometry/roller/` (ערכה קבועה + שרוול מעוצב) | `generators/roller.py` | בתכנון |
 | ליטופן | — | — | — | בהמשך |

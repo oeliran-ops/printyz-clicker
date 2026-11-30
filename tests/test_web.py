@@ -640,3 +640,37 @@ def test_order_says_which_design_style(client, design, expect):
         assert o["summary"]["font_name"] == "Rubik"
     login(client)
     assert "סגנון:" in client.get(f"/admin/orders/{o['id']}").text
+
+
+def test_generator_registry_drives_orders_menu_and_labels(client):
+    """Every generator is looked up in one registry; orders saved before products had an id are name
+    clickers. The menu is built from the registry (one entry for both clickers)."""
+    from printyz_web import generators
+    from printyz_web.app import color_labels, order_label
+
+    ids = [g.id for g in generators.all_generators()]
+    assert ids[:2] == ["name", "shape"]
+    assert generators.nav_items(client.app.state.db) == [("עיצוב קליקר", "/clicker")]
+    old = {"summary": {"text": "אבג", "key_count": 3}}                    # no "product": an old order
+    assert generators.for_order(old).id == "name" and generators.for_order(old).studio_editable
+    assert order_label(old) == "קליקר “אבג” · 3 מקשים"
+    shape_o = {"summary": {"product": "shape", "shape": "לב", "size": 43, "text": "שם"}}
+    assert order_label(shape_o).startswith("קליקר צורה לב 43 מ״מ")
+    assert dict(color_labels(shape_o))["cap"] == "משטח" and dict(color_labels(old))["cap"] == "כובעים"
+    assert generators.get("no-such-product").id == "name"
+    home = client.get("/").text
+    assert 'href="/clicker"' in home and "עיצוב קליקר" in home
+    assert "/clicker" in generators.designer_paths()
+
+
+def test_old_order_without_product_id_still_shows(client):
+    """An order row from before the registry (summary without "product") opens in admin and tracking."""
+    db = client.app.state.db
+    o = db.create_order(name="ישן", email="old@example.com", phone="0501234567", notes="", marketing=False,
+                        summary={"text": "ישן", "key_count": 3, "colors": {"body": "לבן", "cap": "שחור",
+                                                                         "legend": "צהוב"}},
+                        project={}, price=16.5, breakdown=[["3 מקשים", 16.5]])
+    assert "קליקר “ישן” · 3 מקשים" in client.get(f"/order/{o['token']}").text
+    login(client)
+    page = client.get(f"/admin/orders/{o['id']}").text
+    assert "כובעים שחור" in page and "קובץ עריכה" in page
