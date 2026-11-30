@@ -54,6 +54,104 @@ def shape_fonts(policy: CustomerPolicy) -> list[str]:
     return [i for i in allowed if i in reg.fonts and SIMILAR_FONTS.get(reg.fonts[i].family) not in fams]
 
 
+MAX_EMBEDDED_PX = 900          # embedded pictures are traced at up to this many pixels across
+
+
+def _decode_data_image(href: str):
+    """PIL image from a data: URI (PNG / JPEG / WEBP only), or None."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    m = re.match(r"data:image/(png|jpe?g|webp);base64,(.+)", (href or "").strip(), re.S)
+    if not m:
+        return None
+    Image.MAX_IMAGE_PIXELS = 20_000_000
+    try:
+        img = Image.open(io.BytesIO(base64.b64decode(m.group(2))))
+        img.load()
+        return img
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _vectorise_images(root) -> int:
+    """Replace every drawn <image> by a traced <path> in the same place and its own colour. When the
+    picture is shown through a <mask> (design programs do this for icons and frames), the mask's
+    brightness decides what is visible, as in the browser; otherwise transparency, or the corner colour
+    as background. The result is ordinary drawing, so it is checked and printed like the rest."""
+    import numpy as np
+
+    href_keys = ("{http://www.w3.org/1999/xlink}href", "href")
+    by_id = {el.get("id"): el for el in root.iter() if el.get("id")}
+    parent = {c: p for p in root.iter() for c in p}
+    hidden = {"mask", "clipPath", "defs", "pattern", "symbol"}
+
+    def inside_hidden(el):
+        while el is not None:
+            if el.tag.rsplit("}", 1)[-1] in hidden:
+                return True
+            el = parent.get(el)
+        return False
+
+    def mask_for(el):
+        while el is not None:
+            ref = re.match(r"url\(#([^)]+)\)", el.get("mask", ""))
+            if ref and ref.group(1) in by_id:
+                return by_id[ref.group(1)]
+            el = parent.get(el)
+        return None
+
+    skipped = 0
+    for el in [e for e in root.iter() if e.tag.rsplit("}", 1)[-1] == "image" and not inside_hidden(e)]:
+        img = _decode_data_image(next((el.get(k) for k in href_keys if el.get(k)), ""))
+        if img is None:
+            skipped += 1                       # a linked / unreadable picture: left out, the customer is told
+            continue
+        w0, h0 = img.size
+        k = min(1.0, MAX_EMBEDDED_PX / max(w0, h0))
+        rgba = np.asarray(img.convert("RGBA").resize((max(1, round(w0 * k)), max(1, round(h0 * k))))).astype(np.int16)
+        ink = None
+        mk = mask_for(parent.get(el))
+        if mk is not None:                     # visible where the mask picture is bright
+            mimg_el = next((e for e in mk.iter() if e.tag.rsplit("}", 1)[-1] == "image"), None)
+            mimg = _decode_data_image(next((mimg_el.get(k2) for k2 in href_keys if mimg_el is not None and mimg_el.get(k2)), ""))
+            if mimg is not None:
+                lum = np.asarray(mimg.convert("L").resize((rgba.shape[1], rgba.shape[0]))).astype(np.int16)
+                ink = lum > 127
+        if ink is None:
+            alpha = rgba[..., 3]
+            if (alpha < 200).mean() > 0.02:
+                ink = alpha >= 128
+            else:
+                rgb = rgba[..., :3]
+                corners = np.concatenate([rgb[:3, :3].reshape(-1, 3), rgb[:3, -3:].reshape(-1, 3),
+                                          rgb[-3:, :3].reshape(-1, 3), rgb[-3:, -3:].reshape(-1, 3)])
+                ink = np.abs(rgb - np.median(corners, axis=0)).sum(axis=2) > 90
+        if ink.mean() < 0.0005:
+            parent[el].remove(el)
+            continue
+        colour = np.median(rgba[..., :3][ink], axis=0).astype(int)
+        d = trace_mask(ink, simplify=0.5, min_area=2.0)
+        if not d:
+            parent[el].remove(el)
+            continue
+        try:
+            x, y = float(el.get("x", 0) or 0), float(el.get("y", 0) or 0)
+            w, h = float(el.get("width", w0) or w0), float(el.get("height", h0) or h0)
+        except ValueError:
+            x, y, w, h = 0.0, 0.0, float(w0), float(h0)
+        sx, sy = w / ink.shape[1], h / ink.shape[0]
+        tf = (el.get("transform", "") + f" translate({x:g},{y:g}) scale({sx:.6g},{sy:.6g})").strip()
+        new = el.makeelement("{http://www.w3.org/2000/svg}path", {
+            "d": " ".join(d), "fill": "#{:02x}{:02x}{:02x}".format(*colour), "fill-rule": "evenodd", "transform": tf})
+        p = parent[el]
+        p.insert(list(p).index(el), new)
+        p.remove(el)
+    return skipped
+
+
 def clean_svg(text: str) -> str:
     """A safe, plain SVG drawing from what design programs export (Illustrator, Inkscape, Canva...).
     Their usual extras are cleaned instead of refused: the XML/DOCTYPE header, <style> classes (turned
@@ -90,9 +188,10 @@ def clean_svg(text: str) -> str:
                 if m:
                     for c in re.findall(r"\.([\w-]+)", sel):
                         classes[c] = m.group(1).strip()
+    skipped = _vectorise_images(root)          # pictures inside the file (masks, frames...) -> drawing
     drop = {"script", "foreignObject", "image", "style", "metadata", "title", "desc", "a", "iframe", "audio", "video",
             "defs", "clipPath", "mask", "filter", "symbol", "pattern", "linearGradient", "radialGradient"}
-    had_picture = any(el.tag.rsplit("}", 1)[-1] == "image" for el in root.iter())
+    had_picture = skipped > 0
     for parent in list(root.iter()):
         for ch in list(parent):
             if ch.tag.rsplit("}", 1)[-1] in drop:
@@ -490,6 +589,37 @@ def svg_thumb(svg: str) -> str:
 MAX_IMAGE_BYTES = 6 * 1024 * 1024
 
 
+def trace_mask(mask, simplify: float = 0.6, min_area: float = 6.0) -> list[str]:
+    """Outlines of the True pixels of a boolean image as SVG path data in pixel coordinates (y down),
+    holes kept (even-odd). Light smoothing, specks under `min_area` px² left out."""
+    import manifold3d as m
+    import numpy as np
+    from contourpy import contour_generator
+    from PIL import Image, ImageFilter
+
+    clean = Image.fromarray((mask * 255).astype(np.uint8)).filter(ImageFilter.MedianFilter(3))
+    z = np.pad(np.asarray(clean).astype(float) / 255.0, 1)
+    gen = contour_generator(z=z[::-1], fill_type="OuterOffset")      # flip: image rows go down
+    loops = []
+    for pts, offs in zip(*gen.filled(0.5, 1.5)):
+        for a, b in zip(offs[:-1], offs[1:]):
+            if b - a >= 4:
+                loops.append(pts[a:b].tolist())
+    if not loops:
+        return []
+    xs = m.CrossSection(loops, m.FillRule.EvenOdd).simplify(simplify)
+    h = z.shape[0]
+    d = []
+    for poly in xs.to_polygons():
+        if len(poly) < 3:
+            continue
+        ar = 0.5 * abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(poly, list(poly[1:]) + [poly[0]])))
+        if ar < min_area:
+            continue
+        d.append("M" + " L".join(f"{x - 1:.2f} {h - y - 1:.2f}" for x, y in poly) + " Z")   # undo the pad
+    return d
+
+
 def image_to_svg(data: bytes, invert: bool = False) -> dict:
     """A customer's picture (PNG / JPG / WEBP) -> one-colour SVG for the inlay.
 
@@ -527,32 +657,14 @@ def image_to_svg(data: bytes, invert: bool = False) -> dict:
         mask = np.abs(rgb - bg).sum(axis=2) > 90
     if invert:
         mask = ~mask
-    clean = Image.fromarray((mask * 255).astype(np.uint8)).filter(ImageFilter.MedianFilter(3))
-    z = np.pad(np.asarray(clean).astype(float) / 255.0, 1)
-    if (z > 0.5).mean() < 0.005:
+    if mask.mean() < 0.005:
         raise ValueError("לא נמצא ציור בתמונה. נסו תמונה עם רקע אחיד או שקוף, או לחצו על 'הפוך צבעים'.")
-    gen = contour_generator(z=z[::-1], fill_type="OuterOffset")      # flip: image rows go down
-    loops = []
-    for pts, offs in zip(*gen.filled(0.5, 1.5)):
-        for a, b in zip(offs[:-1], offs[1:]):
-            if b - a >= 4:
-                loops.append(pts[a:b].tolist())
-    if not loops:
+    d = trace_mask(mask)
+    if not d:
         raise ValueError("לא נמצא ציור בתמונה.")
-    xs = m.CrossSection(loops, m.FillRule.EvenOdd).simplify(0.6)
-    h = z.shape[0]
-    d, n = [], 0
-    for poly in xs.to_polygons():
-        if len(poly) < 3:
-            continue
-        ar = 0.5 * abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(poly, list(poly[1:]) + [poly[0]])))
-        if ar < 6:                                         # specks (pixels)
-            continue
-        d.append("M" + " L".join(f"{x:.1f} {h - y:.1f}" for x, y in poly) + " Z")
-        n += 1
-    if not d or n > 300:
+    if len(d) > 300:
         raise ValueError("התמונה מורכבת מדי להדפסה. נסו ציור פשוט יותר.")
-    w = z.shape[1]
+    h, w = mask.shape
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">'
            f'<path fill="#000" fill-rule="evenodd" d="{" ".join(d)}"/></svg>')
     check_drawing(svg)
@@ -564,7 +676,8 @@ def image_to_svg(data: bytes, invert: bool = False) -> dict:
 
 CHECK_SIZE = 30.0          # mm: the drawing is checked at a typical printed size
 MAX_PIECES = 80
-MIN_LINE = 0.3             # mm: thinner than this cannot be saved; 0.3-0.8 mm lines are thickened when built
+MIN_LINE = 0.05            # mm: only lines that are practically zero are refused; thin lines are kept
+                           # (enlarged / thickened to one printed line when built)
 
 
 def check_drawing(svg: str) -> dict:

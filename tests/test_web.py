@@ -532,8 +532,10 @@ def test_colourful_svg_is_checked_and_printed_in_up_to_three_colours(client):
     legends = [x for x in p["parts"] if x["role"] == "legend"]
     assert len(legends) == len(cols) and {x["color"] for x in legends} == set(cols)
     thin = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="0" y="0" width="100" height="0.5"/><rect x="0" y="20" width="100" height="20"/></svg>'
-    bad = client.post("/api/shape/svg", json={"svg": thin})
-    assert bad.status_code == 400 and "דקים" in bad.json()["detail"]   # refused, with the reason
+    ok = client.post("/api/shape/svg", json={"svg": thin})
+    assert ok.status_code == 200                                           # thin lines are kept, not refused
+    p = client.post("/api/shape/preview", json=SHAPE | {"content": "svg", "svg": ok.json()["svg"]}).json()
+    assert p["errors"] == [] and any(x["role"] == "legend" for x in p["parts"])
 
 
 def test_same_order_twice_is_one_order(client):
@@ -660,3 +662,40 @@ def test_shape_print_file_has_three_walls_and_is_rebuilt_per_geometry_version(cl
     (orders / f"order-{o['id']}_bambu_old.3mf").write_bytes(b"stale")
     client.get(f"/admin/orders/{o['id']}/bambu.3mf")
     assert not (orders / f"order-{o['id']}_bambu_old.3mf").exists()                   # old geometry removed
+
+
+MASKED_LOGO_TEMPLATE = '''<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 60">
+<defs><mask id="m"><g><image x="0" y="0" width="100" height="30" xlink:href="data:image/png;base64,{mask}"/></g></mask></defs>
+<g mask="url(#m)"><image x="0" y="0" width="100" height="30" xlink:href="data:image/png;base64,{ink}"/></g>
+<g fill="#000"><rect x="10" y="35" width="80" height="20"/></g></svg>'''
+
+
+def test_logo_frame_drawn_as_picture_inside_the_svg_is_printed(client):
+    """Design programs often put a logo's frame / icon as a picture shown through a mask: it must be
+    printed with the letters, not dropped."""
+    import base64
+    import io
+
+    from PIL import Image, ImageDraw
+
+    def png(img):
+        b = io.BytesIO(); img.save(b, "PNG"); return base64.b64encode(b.getvalue()).decode()
+
+    mask = Image.new("L", (400, 120), 0)
+    ImageDraw.Draw(mask).rectangle((20, 20, 380, 100), outline=255, width=6)     # a thin frame, white = visible
+    ink = Image.new("RGB", (400, 120), (0, 0, 0))
+    svg = MASKED_LOGO_TEMPLATE.format(mask=png(mask), ink=png(ink))
+    r = client.post("/api/shape/svg", json={"svg": svg})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["note"] == "" and d["svg"].count("<path") >= 1 and "<image" not in d["svg"]
+    from printyz_clicker.geometry.symbols import svg_sketch
+    import tempfile, pathlib
+
+    with tempfile.TemporaryDirectory() as td:
+        f = pathlib.Path(td) / "x.svg"; f.write_text(d["svg"])
+        sk, _ = svg_sketch(str(f), normalise=False)
+    bb = sk.bounding_box()
+    assert bb.size.Y > 45                       # the frame (top) and the block (bottom) are both there
+    p = client.post("/api/shape/preview", json=SHAPE | {"content": "svg", "svg": d["svg"]}).json()
+    assert p["errors"] == []

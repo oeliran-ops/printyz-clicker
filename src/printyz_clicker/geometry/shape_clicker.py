@@ -278,7 +278,8 @@ def _content_sketch(spec: ShapeSpec) -> tuple[Sketch | None, list[str]]:
 
 
 PLACED_FIT = [0.0]       # design size (%) actually used by the last place_content (after fitting)
-MIN_PRINT_LINE = 0.8     # mm: thinner lines of a picture / logo are thickened to this
+MIN_PRINT_LINE = 0.45    # mm: thinner lines of a picture / logo are thickened to this (one 0.4 mm nozzle
+                         # line: the printer prints such logos as they are)
 MIN_PRINT_AREA = 0.5     # mm²: smaller specks are left out
 
 
@@ -346,6 +347,12 @@ def place_content(spec: ShapeSpec, outline: Sketch, layers: list | None = None):
     inside = inset(outline, EDGE_MARGIN)
     if inside is None:
         return None, warnings + ["הצורה קטנה מדי לתוכן. / shape too small for content."]
+    # a logo / picture with thin details is printed as big as the shape allows, so they stay printable
+    if spec.content == "svg" and spec.shape != "outline":
+        detail = min_detail_mm(Sketch(base.scale(s).faces()))
+        if detail < MIN_PRINT_LINE:
+            s = s * MAX_SCALE_PCT / (min(max(spec.scale_pct, 20.0), MAX_SCALE_PCT))
+            warnings.append("הלוגו הוגדל לגודל המקסימלי שנכנס בצורה, כדי שהקווים הדקים יודפסו. / logo enlarged.")
     # the design never reaches past the shape: too big -> the largest size that fits (the page is told)
     s_req = s
     for _ in range(16):

@@ -15,7 +15,7 @@ from printyz_clicker.text.engine import sync_keys_from_text
 from .pricing import PricingRules, price
 
 # Raise when the printed geometry changes: saved print files of existing orders are then rebuilt.
-GEOMETRY_VERSION = 2
+GEOMETRY_VERSION = 3
 
 _FONTS = None
 _MESH_CACHE: dict[int, tuple[object, dict]] = {}
