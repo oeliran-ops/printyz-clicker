@@ -12,7 +12,7 @@ from pathlib import Path
 
 from printyz_clicker.config.customer_policy import CustomerPolicy
 
-from .engine import _mesh_payload, fonts
+from .engine import _mesh_payload, customer_errors, fonts
 
 DEFAULT_BANDS = [[35, 15.0], [50, 20.0], [65, 25.0], [70, 30.0]]    # [up to size mm, price ILS]; keychain included
 CONTENTS = ("icon", "text", "svg", "none")
@@ -541,7 +541,7 @@ def preview(data: dict, policy_d: dict, pricing_d: dict, lib: list[dict]) -> dic
         out["errors"] = [e.split(" / ")[0] for e in res.errors] or ["לא ניתן לבנות את הקליקר."]
         return out
     rep = validate(res, mesh_checks=False)
-    out["errors"] = [c.detail for c in rep.errors]
+    out["errors"] = customer_errors(rep)
     out["warnings"] = sorted({w.split(" / ")[0] for w in res.warnings + spec.warnings})[:4]
     out["parts"] = [_mesh_payload(pt) for pt in res.parts]
     return out
@@ -632,7 +632,7 @@ def make_order_file(data: dict, policy_d: dict, pricing_d: dict, lib: list[dict]
         return {"errors": [e.split(" / ")[0] for e in res.errors] or ["לא ניתן לבנות את הקליקר."]}
     rep = validate(res, mesh_checks=False)
     if rep.errors:
-        return {"errors": [c.detail for c in rep.errors]}
+        return {"errors": customer_errors(rep)}
     total, lines = shape_price(spec.size, pricing_d)
     proj, summ = project_dict(spec, svg), summary(spec, policy, lib)
     summ |= design_style(spec, data, lib)
@@ -707,19 +707,59 @@ def trace_mask(mask, simplify: float = 0.6, min_area: float = 6.0) -> list[str]:
     return d
 
 
-def image_to_svg(data: bytes, invert: bool = False) -> dict:
-    """A customer's picture (PNG / JPG / WEBP) -> one-colour SVG for the inlay.
+IMAGE_PX = 400              # pictures are traced at this size (longer side)
+IMAGE_COLOUR_GAP = 70.0    # RGB distance under which two picture colours are one colour
+IMAGE_MIN_SHARE = 0.03     # a picture colour covering less of the drawing joins the nearest colour
+
+
+def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS):
+    """The picture's main colours (at most k) by k-means over the drawing's pixels: (centres, labels)
+    with labels -1 outside the drawing. Close colours are merged, rare ones join the nearest."""
+    import numpy as np
+
+    px = rgb[mask].astype(float)
+    rng = np.random.default_rng(0)
+    sample = px[rng.choice(len(px), min(len(px), 20000), replace=False)]
+    centres = [sample[0]]
+    for _ in range(1, k):                                   # k-means++ start, deterministic
+        d = np.min([((sample - c) ** 2).sum(1) for c in centres], axis=0)
+        centres.append(sample[int(np.argmax(d))])
+    c = np.array(centres)
+    for _ in range(15):
+        lab = np.argmin(((sample[:, None, :] - c[None]) ** 2).sum(2), axis=1)
+        c = np.array([sample[lab == i].mean(0) if (lab == i).any() else c[i] for i in range(len(c))])
+    while True:                                             # merge close colours, drop rare ones
+        lab = np.argmin(((px[:, None, :] - c[None]) ** 2).sum(2), axis=1)
+        share = np.bincount(lab, minlength=len(c)) / len(px)
+        pairs = [(np.linalg.norm(c[a] - c[b]), a, b) for a in range(len(c)) for b in range(a + 1, len(c))]
+        close = min(pairs) if pairs else None
+        if close and close[0] < IMAGE_COLOUR_GAP:
+            _, a, b = close
+            c[a] = (c[a] * share[a] + c[b] * share[b]) / max(share[a] + share[b], 1e-9)
+            c = np.delete(c, b, axis=0)
+            continue
+        if len(c) > 1 and share.min() < IMAGE_MIN_SHARE:
+            c = np.delete(c, int(np.argmin(share)), axis=0)
+            continue
+        break
+    labels = np.full(mask.shape, -1, dtype=np.int16)
+    labels[mask] = lab
+    return c, labels
+
+
+def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]] | None = None) -> dict:
+    """A customer's picture (PNG / JPG / WEBP) -> an SVG drawing for the inlay, in up to MAX_SVG_COLOURS
+    of the picture's own colours (so the details inside the figure - eyes, lines, patches of colour -
+    are kept, not just its silhouette).
 
     The background is removed: transparent pixels if the picture has transparency, otherwise the colour
-    of the picture's corners. What is left is traced (contourpy) and simplified (Clipper), so the result
-    goes through exactly the same checks as an uploaded SVG. Returns {"svg", "preview"} or raises
-    ValueError with a readable message."""
+    of the picture's corners. The whole figure is the first layer, in its main colour; every other
+    colour is traced (contourpy, Clipper) and painted over it. The result goes through exactly the same
+    checks as an uploaded SVG. Returns {"svg", "preview", "colors"} or raises ValueError."""
     import base64
     import io
 
-    import manifold3d as m
     import numpy as np
-    from contourpy import contour_generator
     from PIL import Image, ImageFilter, ImageOps
 
     if len(data) > MAX_IMAGE_BYTES:
@@ -731,13 +771,13 @@ def image_to_svg(data: bytes, invert: bool = False) -> dict:
         img.load()
     except Exception as e:  # noqa: BLE001
         raise ValueError("לא הצלחנו לקרוא את התמונה. נסו PNG או JPG.") from e
-    img.thumbnail((320, 320))
+    img.thumbnail((IMAGE_PX, IMAGE_PX))
     rgba = np.asarray(img.convert("RGBA")).astype(np.int16)
     alpha = rgba[..., 3]
+    rgb = rgba[..., :3]
     if (alpha < 200).mean() > 0.02:                        # transparent background
         mask = alpha >= 128
     else:                                                  # background = the corners' colour
-        rgb = rgba[..., :3]
         corners = np.concatenate([rgb[:4, :4].reshape(-1, 3), rgb[:4, -4:].reshape(-1, 3),
                                   rgb[-4:, :4].reshape(-1, 3), rgb[-4:, -4:].reshape(-1, 3)])
         bg = np.median(corners, axis=0)
@@ -746,19 +786,44 @@ def image_to_svg(data: bytes, invert: bool = False) -> dict:
         mask = ~mask
     if mask.mean() < 0.005:
         raise ValueError("לא נמצא ציור בתמונה. נסו תמונה עם רקע אחיד או שקוף, או לחצו על 'הפוך צבעים'.")
-    d = trace_mask(mask)
-    if not d:
+    centres, labels = _picture_colours(rgb, mask)
+    # tidy the colour map: a 3x3 majority filter removes single stray pixels on colour edges
+    lab_img = Image.fromarray((labels + 1).astype(np.uint8)).filter(ImageFilter.ModeFilter(3))
+    labels = np.asarray(lab_img).astype(np.int16) - 1
+    labels[~mask] = -1
+    order = sorted(range(len(centres)), key=lambda i: -(labels == i).sum())
+    hexes = ["#%02X%02X%02X" % tuple(int(round(v)) for v in centres[i]) for i in order]
+    paths, pieces = [], 0
+    for n, i in enumerate(order):
+        layer = mask if n == 0 else (labels == i)          # the whole figure first, details over it
+        d = trace_mask(layer)
+        if not d:
+            continue
+        pieces += len(d)
+        paths.append(f'<path fill="{hexes[n]}" fill-rule="evenodd" d="{" ".join(d)}"/>')
+    if not paths:
         raise ValueError("לא נמצא ציור בתמונה.")
-    if len(d) > 300:
+    if pieces > 600:
         raise ValueError("התמונה מורכבת מדי להדפסה. נסו ציור פשוט יותר.")
     h, w = mask.shape
-    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">'
-           f'<path fill="#000" fill-rule="evenodd" d="{" ".join(d)}"/></svg>')
+    svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">{"".join(paths)}</svg>'
     check_drawing(svg)
-    prev = Image.fromarray((mask * 255).astype(np.uint8))
+    layers = svg_color_layers(svg, stock) if stock else [("", svg)]
+    colours = [c for c, _ in layers] if len(layers) > 1 else []
+    # preview: the figure in the filament colours it will be printed in, on white
+    out = np.full((h, w, 3), 255, dtype=np.uint8)
+    for n, i in enumerate(order):
+        sel = mask if n == 0 else (labels == i)
+        hx = hexes[n]
+        if stock:
+            pal = [hh for _, hh in stock if _rgb(hh)]
+            c0 = _rgb(hx)
+            hx = min(pal, key=lambda hh: sum((a - b) ** 2 for a, b in zip(c0, _rgb(hh)))) if pal else hx
+        out[sel] = _rgb(hx)
     buf = io.BytesIO()
-    ImageOps.invert(prev.convert("L")).save(buf, "PNG")
-    return {"svg": svg, "preview": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()}
+    Image.fromarray(out).save(buf, "PNG")
+    return {"svg": svg, "preview": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(),
+            "colors": colours}
 
 
 CHECK_SIZE = 30.0          # mm: the drawing is checked at a typical printed size

@@ -503,6 +503,33 @@ def test_customer_picture_becomes_a_printable_drawing(client):
     assert bad.status_code == 400
 
 
+def test_colourful_picture_keeps_its_details(client):
+    """A cartoon on white: not one silhouette - the eyes / outline come out in their own colour."""
+    import io
+
+    from PIL import Image, ImageDraw
+
+    im = Image.new("RGB", (500, 500), "white")
+    d = ImageDraw.Draw(im)
+    d.ellipse((60, 60, 440, 440), fill=(250, 205, 40), outline=(20, 20, 20), width=12)
+    d.ellipse((160, 170, 220, 250), fill=(20, 20, 20))
+    d.ellipse((280, 170, 340, 250), fill=(20, 20, 20))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    r = client.post("/api/shape/image", files={"file": ("face.png", buf.getvalue(), "image/png")})
+    assert r.status_code == 200, r.text
+    cols = r.json()["colors"]
+    assert len(cols) == 2
+    p = client.post("/api/shape/preview", json=SHAPE | {"content": "svg", "svg": r.json()["svg"],
+                                                       "layer_colors": cols}).json()
+    assert p["errors"] == []
+    assert {x["color"] for x in p["parts"] if x["role"] == "legend"} == set(cols)
+    o = client.post("/api/orders", json={"product": "shape", "customer": new_customer(),
+                                         "design": SHAPE | {"content": "svg", "svg": r.json()["svg"],
+                                                            "layer_colors": cols}})
+    assert o.status_code == 200, o.text
+
+
 def test_icon_with_text_and_shape_fonts(client):
     r = client.post("/api/shape/preview", json=SHAPE | {"with_text": True, "text": "נועה", "font": "gf:rubik-700",
                                                         "size": 50}).json()

@@ -15,7 +15,7 @@ from printyz_clicker.text.engine import sync_keys_from_text
 from .pricing import PricingRules, price
 
 # Raise when the printed geometry changes: saved print files of existing orders are then rebuilt.
-GEOMETRY_VERSION = 4
+GEOMETRY_VERSION = 5
 
 _FONTS = None
 _MESH_CACHE: dict[int, tuple[object, dict]] = {}
@@ -112,6 +112,24 @@ def sanitize(data: dict, policy: CustomerPolicy) -> tuple[Project, list[str]]:
     return p, errors
 
 
+def customer_errors(rep) -> list[str]:
+    """Validation failures in words a customer can act on (the technical detail goes to the log)."""
+    import logging
+    import re as _re
+
+    out = []
+    for c in rep.errors:
+        if _re.search(r"[\u0590-\u05FF]", c.detail):          # already a Hebrew sentence
+            out.append(c.detail)
+            continue
+        logging.getLogger("printyz").warning("validation: %s: %s", c.name, c.detail)
+        msg = ("לא הצלחנו לבנות את העיצוב בצורה תקינה להדפסה. נסו לשנות מעט את הגודל, המיקום או "
+               "הסיבוב של העיצוב, או קובץ אחר.")
+        if msg not in out:
+            out.append(msg)
+    return out
+
+
 def _mesh_payload(part) -> dict:
     from printyz_clicker.geometry.builder import part_mesh
 
@@ -146,7 +164,7 @@ def preview(data: dict, policy_d: dict, pricing_d: dict) -> dict:
         out["errors"] = [e.split(" / ")[0] for e in res.errors]
         return out
     rep = validate(res, mesh_checks=False)
-    out["errors"] = [c.detail for c in rep.errors]
+    out["errors"] = customer_errors(rep)
     out["warnings"] = sorted({w.split(" / ")[0] for w in res.warnings})[:5]
     out["parts"] = [_mesh_payload(pt) for pt in res.parts]
     return out

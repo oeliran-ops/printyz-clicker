@@ -409,17 +409,26 @@ $("#order-form").addEventListener("submit", async (ev) => {
   const f = ev.target;
   if (!f.reportValidity()) return;
   setSending(true);
+  $("#order-msg").replaceChildren();
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 180000);     // never "sending…" forever
   try {
-    const r = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" },
+    const r = await fetch("/api/orders", { method: "POST", signal: stop.signal, headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ product: "shape", design: design(), customer: { name: f.name.value, email: f.email.value,
         phone: f.phone.value, notes: f.notes.value, marketing: f.marketing.checked, terms: f.terms.checked } }) });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.detail || "שגיאה");
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || "השרת לא הצליח לקבל את ההזמנה כרגע. נסו שוב בעוד דקה.");
     try { sessionStorage.removeItem(STORE); } catch (e) { /* ignore */ }
     location.href = data.track_url;
   } catch (e) {
-    showMessages([String(e.message || e)], []);
+    const msg = e.name === "AbortError" ? "השליחה לקחה יותר מדי זמן ולא הושלמה. נסו שוב."
+      : (e instanceof TypeError ? "אין חיבור לשרת. בדקו את החיבור לאינטרנט ונסו שוב." : String(e.message || e));
+    showMessages([msg], []);
+    $("#order-msg").replaceChildren(el("div", { class: "msg err" }, "ההזמנה לא נשלחה: " + msg));
+    $("#order-msg").scrollIntoView({ block: "center", behavior: "smooth" });
     setSending(false);
+  } finally {
+    clearTimeout(timer);
   }
 });
 
@@ -433,11 +442,13 @@ async function traceImage() {
     const r = await fetch("/api/shape/image", { method: "POST", body: fd });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || "שגיאה");
-    state.svg = data.svg; state.svgName = lastImage.name; state.svgSource = "image"; state.layerColors = [];
+    state.svg = data.svg; state.svgName = lastImage.name; state.svgSource = "image"; state.layerColors = data.colors || [];
     $("#img-preview").src = data.preview; $("#img-preview").hidden = false;
     $("#img-invert").hidden = false;
     renderContent(); $("#img-preview").hidden = false; $("#img-invert").hidden = false;
     renderLayerColors(); update(true);
+    if (state.layerColors.length > 1)
+      setTimeout(() => showMessages([], [`התמונה תודפס ב־${state.layerColors.length} צבעים. אפשר לשנות אותם במסך "צבעים".`]), 50);
   } catch (e) {
     showMessages([`התמונה לא התקבלה: ${e.message || e}`], []);
     $("#busy").classList.remove("on");

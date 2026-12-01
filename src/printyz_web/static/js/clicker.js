@@ -195,17 +195,26 @@ $("#order-form").addEventListener("submit", async (ev) => {
   const f = ev.target;
   if (!f.reportValidity()) return;
   setSending(true);
+  $("#order-msg").replaceChildren();
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 180000);     // never "sending…" forever
   try {
-    const r = await fetch("/api/orders", { method: "POST", headers: { "Content-Type": "application/json" },
+    const r = await fetch("/api/orders", { method: "POST", signal: stop.signal, headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ design: design(), customer: { name: f.name.value, email: f.email.value, phone: f.phone.value,
         notes: f.notes.value, marketing: f.marketing.checked, terms: f.terms.checked } }) });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.detail || "שגיאה");
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || "השרת לא הצליח לקבל את ההזמנה כרגע. נסו שוב בעוד דקה.");
     try { sessionStorage.removeItem(STORE); sessionStorage.removeItem(UNDO); } catch (e) { /* ignore */ }
     location.href = data.track_url;                                 // ordered: next design starts fresh
   } catch (e) {
-    showMessages([String(e.message || e)], []);
+    const msg = e.name === "AbortError" ? "השליחה לקחה יותר מדי זמן ולא הושלמה. נסו שוב."
+      : (e instanceof TypeError ? "אין חיבור לשרת. בדקו את החיבור לאינטרנט ונסו שוב." : String(e.message || e));
+    showMessages([msg], []);
+    $("#order-msg").replaceChildren(el("div", { class: "msg err" }, "ההזמנה לא נשלחה: " + msg));
+    $("#order-msg").scrollIntoView({ block: "center", behavior: "smooth" });
     setSending(false);
+  } finally {
+    clearTimeout(timer);
   }
 });
 

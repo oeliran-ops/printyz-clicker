@@ -584,6 +584,8 @@ def _from_xs(xs) -> Sketch | None:
             continue
         try:
             f = Face(outer[1], inner)
+            if not f.is_valid:            # e.g. a hole touching the outline at one point (Clipper allows it)
+                f = f.fix()
         except Exception:  # noqa: BLE001 - fall back to booleans for an odd piece
             f = None
         if f is None or not f.is_valid:

@@ -306,10 +306,12 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
 
     @app.post("/api/shape/image")
     async def api_shape_image(request: Request, file: UploadFile = File(...), invert: str = Form("")):
-        """A customer's picture -> a one-colour SVG drawing (background removed), shown before use."""
+        """A customer's picture -> an SVG drawing in up to 3 of its colours (background removed), shown
+        before use."""
         data = await file.read(shape.MAX_IMAGE_BYTES + 1)
+        stock = [(c.name, c.hex) for c in policy().stock_colors()]
         try:
-            return await in_pool(shape.image_to_svg, data, invert == "1")
+            return await in_pool(shape.image_to_svg, data, invert == "1", stock)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
 
