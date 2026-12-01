@@ -2,7 +2,7 @@
 
 Each mechanical promise is checked on the actual solids: the threads mate, the rear cap presses the
 marker so the tip presses the wheel by the preload, the marker can still go a little further in before
-its seat stops it, the pin is pressed into one fork arm and free in the other, the wheel is a honeycomb
+its seat stops it, the axle screw is threaded into the hub and locked by a nut, the wheel is a honeycomb
 hub with a separately printed sleeve keyed onto it (the sleeve carries the design), only the wheel
 touches the paper, and every printed part is a closed, single, printable body."""
 
@@ -74,7 +74,7 @@ def test_impossible_setups_are_reported_not_built():
 def test_every_printed_part_is_printable(kit):
     assert kit.ok
     names = [p.name for p in kit.printable_parts()]
-    assert names == ["head", "handle", "cap", "hub", "sleeve", "pin"]
+    assert names == ["head", "handle", "cap", "hub", "sleeve", "screw", "nut"]
     assert all(v.volume() > 100 for v in kit.solids.values())     # no part ever comes out empty
     assert check_printable(kit.printable_parts()).passed
     ghost = next(p for p in kit.parts if p.role == "ghost")
@@ -85,7 +85,7 @@ def test_every_printed_part_is_printable(kit):
 
 def test_parts_do_not_collide(kit):
     S = kit.solids
-    allowed = {("sleeve", "marker"), ("head", "pin")}           # tip preload, pin pressed into one arm
+    allowed = {("sleeve", "marker")}                            # tip preload
     for a, b in itertools.combinations(S, 2):
         if (a, b) in allowed or (b, a) in allowed:
             continue
@@ -94,17 +94,32 @@ def test_parts_do_not_collide(kit):
     v = (S["sleeve"] ^ S["marker"]).volume()
     full = POSCA_PC8K.tip_width * POSCA_PC8K.tip_thickness * ROLLER.tip_preload
     assert 0.6 * full < v <= full
-    # the wheel turns free: the hub turns on the pin, nothing touches the fork
-    assert (S["hub"] ^ S["head"]).volume() < 1e-6 and (S["sleeve"] ^ S["head"]).volume() < 1e-6
-    assert (S["hub"] ^ S["pin"]).volume() < 1e-6
-    # the pin: pressed into the -x arm, free (fit all round) in the +x arm
-    L = kit.layout
-    gx = L.fork_gap / 2
+    # the wheel turns free: hub, sleeve, screw and nut touch nothing of the fork / head
+    for part in ("hub", "sleeve", "screw", "nut"):
+        assert (S[part] ^ S["head"]).volume() < 1e-6, part
+
+
+def test_screw_is_threaded_into_the_hub_and_locked_by_the_nut(kit):
+    """The hub's thread and the screw are in phase as assembled (no overlap), but the thread really
+    engages (half a pitch off they collide); the nut is in phase with the lock thread and jams on the
+    screw's step, not on the fork, so the wheel + screw still turn."""
     import manifold3d as m
 
-    plus_arm = S["head"] ^ m.Manifold.cube((ROLLER.fork_arm, 40, 40), True).translate((gx + ROLLER.fork_arm / 2, 0, L.z_axle))
-    minus_arm = S["head"] ^ m.Manifold.cube((ROLLER.fork_arm, 40, 40), True).translate((-gx - ROLLER.fork_arm / 2, 0, L.z_axle))
-    assert (S["pin"] ^ plus_arm).volume() < 1e-6 and (S["pin"] ^ minus_arm).volume() > 1.0
+    from printyz_clicker.geometry.roller.kit import _lock_z, hub, lock_nut, screw
+
+    L = kit.layout
+    h, sc, nut = hub(L), screw(L), lock_nut(L)
+    assert (h ^ sc).volume() < 1e-3 and (nut ^ sc).volume() < 1e-3
+    assert (h ^ sc.translate((0, 0, ROLLER.axle_pitch / 2))).volume() > 5       # engaged
+    assert (nut ^ sc.translate((0, 0, ROLLER.lock_pitch / 2))).volume() > 1
+    # the nut's face is lock_gap from the -x arm's outer face: it cannot clamp the fork
+    step, _ = _lock_z(L)
+    assert -L.fork_gap / 2 - ROLLER.fork_arm - step == pytest.approx(ROLLER.lock_gap)
+    # the thin tip passes the hub's thread (assembly: the screw goes in from the head's side)
+    tip = m.Manifold.cylinder(40, ROLLER.axle_tip_d / 2, ROLLER.axle_tip_d / 2, 96).translate((0, 0, -20))
+    assert (h ^ tip).volume() < 1e-6
+    # tight thread: little radial play
+    assert ROLLER.axle_thread_fit <= 0.1
 
 
 def test_rear_cap_sets_the_pressure_with_room_both_ways(kit):
@@ -133,30 +148,25 @@ def test_threads_mate_with_play_and_lock_when_misaligned():
     assert (male.translate((0, 0, s.thread_pitch / 2)) ^ nut).volume() > 50      # half a pitch off: blocked
 
 
-def test_sleeve_is_keyed_on_the_hub_and_the_hub_turns_on_the_pin():
+def test_sleeve_is_pressed_and_keyed_on_the_hub():
     from printyz_clicker.geometry.roller.kit import hub, hub_radii, sleeve_blank
 
     L = compute_layout(POSCA_PC8K)
     h, sl = hub(L), sleeve_blank(L)
-    assert (h ^ sl).volume() < 1e-6                                   # slides on
+    assert (h ^ sl).volume() < 1e-3                                   # goes on, no play (press fit)
+    assert ROLLER.sleeve_fit <= 0.0 and ROLLER.sleeve_key_fit <= 0.05  # not loose (0.15 was)
     assert (h ^ sl.rotate((0, 0, 12))).volume() > 1.0                 # the lugs stop it turning
     r = hub_radii(L)
     assert r["face"] - r["core"] == pytest.approx(ROLLER.relief)      # room for the design's relief
-    assert r["sleeve_in"] - r["rim_out"] == pytest.approx(ROLLER.sleeve_fit)
     # honeycomb: much lighter than a solid disc, still one piece
     solid = math.pi * (r["rim_out"] ** 2 - r["bore"] ** 2) * L.wheel_w
     assert h.volume() < 0.8 * solid and len(h.decompose()) == 1
-    import manifold3d as m
-
-    pin_shaft = m.Manifold.cylinder(30, ROLLER.pin_d / 2, ROLLER.pin_d / 2, 96).translate((0, 0, -15))
-    assert (h ^ pin_shaft.translate((0.2, 0, 0))).volume() < 1e-6     # turns with play
-    assert (h ^ pin_shaft.translate((0.6, 0, 0))).volume() > 0.1
 
 
 def test_export_writes_bambu_and_stl(kit, tmp_path):
     out = export_kit(kit, tmp_path, "kit", previews=False)
     assert out["passed"]
-    assert len(list((tmp_path / "STL").glob("*.stl"))) == 6
+    assert len(list((tmp_path / "STL").glob("*.stl"))) == 7
     with zipfile.ZipFile(tmp_path / "kit_bambu.3mf") as z:
         assert any(n.startswith("3D/Objects/") for n in z.namelist())
     pos = plate_positions([p.local for p in kit.printable_parts()])

@@ -221,7 +221,8 @@ class RollerSpec:
     # keyed onto the hub's rim; the fork arms keep it from sliding off)
     sleeve_wall: float = 1.6        # VERIFY: sleeve wall under the relief
     relief: float = 1.5             # VERIFY: relief height of the design on the sleeve
-    sleeve_fit: float = 0.15        # VERIFY: radial clearance sleeve <-> hub rim (snug; TPU can be tighter)
+    sleeve_fit: float = 0.0         # VERIFY: radial clearance sleeve <-> hub rim: 0 = press fit (0.15 was loose)
+    sleeve_key_fit: float = 0.05    # VERIFY: clearance around the hub's lugs in the sleeve's slots (each side)
     hub_rim: float = 1.6            # VERIFY: hub rim thickness
     hub_keys: int = 6               # lugs on the hub rim / slots in the sleeve (stop the sleeve turning)
     hub_key_w: float = 3.0          # VERIFY: lug width (tangential)
@@ -231,11 +232,24 @@ class RollerSpec:
     hub_boss_wall: float = 2.5      # VERIFY: material around the axle hole
     hub_boss_extra: float = 0.0     # a boss standing out of the hub would leave the rim floating above the
                                     # plate when printed flat - keep the hub flat on both sides
-    pin_d: float = 7.90             # VERIFY: printed axle pin through the 608 (8 mm bore)
-    pin_head_d: float = 12.0        # VERIFY
-    pin_head_h: float = 1.6         # VERIFY
-    pin_press: float = 0.10         # VERIFY: the pin is pressed into one fork arm (hole = pin_d - this);
-                                    # the other arm's hole is free (pin_d + 2 x fit)
+    # axle = printed screw: smooth shank in the free hole of the +x fork arm, a thread that screws into the
+    # hub (the hub and the screw turn together), a thinner tip in the -x arm's hole, a hex head outside
+    axle_major: float = 8.0         # VERIFY: screw thread outer diameter
+    axle_pitch: float = 1.75        # VERIFY
+    axle_depth: float = 0.8         # VERIFY: thread depth (radial)
+    axle_thread_fit: float = 0.08   # VERIFY: radial play screw <-> hub thread (tight, not loose)
+    axle_thread_axial: float = 0.04 # VERIFY: axial play per flank
+    axle_tip_d: float = 6.2         # VERIFY: smooth tip, passes through the hub's thread, turns in the -x arm
+    axle_head_af: float = 12.0      # VERIFY: hex head across flats
+    axle_head_h: float = 2.4        # VERIFY
+    # lock nut on the far end: a small thread past the -x arm; the nut jams on the step at the end of the
+    # smooth tip (lock_gap outside the arm), so it locks the screw without clamping the fork (the wheel turns)
+    lock_major: float = 5.0         # VERIFY
+    lock_pitch: float = 1.25        # VERIFY
+    lock_depth: float = 0.6         # VERIFY
+    lock_gap: float = 0.3           # VERIFY: nut <-> fork arm
+    nut_af: float = 9.0             # VERIFY: hex nut across flats
+    nut_h: float = 4.0              # VERIFY
     tip_preload: float = 0.5        # VERIFY: nominal: the tip pressed this far into the wheel
     marker_travel: float = 1.5      # VERIFY: the marker can move this much further forward (shorter tip,
                                     # wear) before its shoulder meets the seat in the head

@@ -1,5 +1,5 @@
-"""The roller stamp kit around a bought paint marker: head with fork, handle, rear cap, axle pin, a plain
-wheel made of a hub (honeycomb web, turns on the pin) and a sleeve that carries the customer's design
+"""The roller stamp kit around a bought paint marker: head with fork, handle, rear cap, axle screw + lock nut, a
+wheel made of a hub (honeycomb web, threaded onto the screw) and a sleeve that carries the customer's design
 (printed separately, keyed onto the hub), and a see-through marker for the preview. Built with manifold3d.
 
 Assembly frame (`layout`): Z runs along the marker, from the back towards the wheel; z = 0 is the head's
@@ -9,12 +9,13 @@ the handle and presses the marker forward until its tip presses the wheel (`tip_
 "gently tighten the rear cap". The cap can go `cap_adjust` further in, and the marker `marker_travel`
 further forward before its body shoulder meets the 45 deg seat in the head (a shorter / worn tip).
 The tip passes through a window in the head's front wall (it keys the flat tip across the wheel). The
-hub turns on a printed pin, pressed into one fork arm and free in the other; only the hub's boss
-touches the fork arms. The sleeve slides onto the hub's rim, lugs stop it turning, and the fork arms
-stop it sliding off.
+axle is a printed screw: it screws tightly into the hub's thread, so hub and screw turn together in
+free holes of the fork arms; a lock nut on its far end jams on the screw's own step (not on the fork),
+so the screw cannot come out and the wheel still turns. The sleeve is pressed onto the hub's rim, lugs
+stop it turning, and the fork arms stop it sliding off.
 
 Every printed part is also kept in its print orientation (Part.local): head, handle and cap stand on
-their ends (threads vertical), the wheel lies flat (relief on the side wall), the pin stands on its head.
+their ends (threads vertical), the wheel lies flat (relief on the side wall), the screw stands on its head.
 """
 
 from __future__ import annotations
@@ -105,7 +106,7 @@ def compute_layout(marker: MarkerProfile, wheel_d: float | None = None, spec: Ro
     # wheel and fork
     L.z_axle = L.z_tip + L.wheel_d / 2 - s.tip_preload
     L.fork_gap = L.wheel_w + 2 * s.fork_side_gap
-    L.slot_r = s.pin_d / 2 + s.fit
+    L.slot_r = s.axle_major / 2 + s.fit
     L.arm_half_y = L.slot_r + s.fork_margin
     L.z_arm_end = L.z_axle
     return L
@@ -122,6 +123,10 @@ def check_layout(L: KitLayout) -> tuple[list[str], list[str]]:
     hb = hub_radii(L)
     if hb["rim_in"] - hb["boss"] < s.hub_cell:
         errors.append("הגלגל קטן מדי לרכזת עם רשת. / wheel too small for the hub")
+    if s.axle_tip_d / 2 >= s.axle_major / 2 - s.axle_depth + s.axle_thread_fit:
+        errors.append("קצה הבורג לא עובר דרך ההברגה ברכזת. / screw tip does not pass the hub thread")
+    if s.lock_major >= s.axle_tip_d:
+        errors.append("אין מדרגה לאום הנעילה. / no step for the lock nut")
     if L.fork_gap - (L.wheel_w + 2 * s.hub_boss_extra) < 0.4:
         errors.append("אין מקום לגלגל במזלג. / no room for the wheel in the fork")
     clear = paper_clearance(L)
@@ -214,12 +219,12 @@ def head(L: KitLayout):
 
 
 def _axle_holes(L: KitLayout):
-    """Round axle holes: free in the +x arm (the pin goes in from there), tight in the -x arm (pressed)."""
+    """Free round holes: the screw's shank turns in the +x arm, its thin tip in the -x arm."""
     m, s = _m(), L.spec
     gx = L.fork_gap / 2
-    free = m.CrossSection.circle(s.pin_d / 2 + s.fit, SEG).translate((0, L.z_axle))
-    tight = m.CrossSection.circle((s.pin_d - s.pin_press) / 2, SEG).translate((0, L.z_axle))
-    return _yz_extrude(free, -0.01, gx + s.fork_arm + 1.0) + _yz_extrude(tight, -gx - s.fork_arm - 1.0, 0.01)
+    shank = m.CrossSection.circle(s.axle_major / 2 + s.fit, SEG).translate((0, L.z_axle))
+    tip = m.CrossSection.circle(s.axle_tip_d / 2 + s.fit, SEG).translate((0, L.z_axle))
+    return _yz_extrude(shank, -0.01, gx + s.fork_arm + 1.0) + _yz_extrude(tip, -gx - s.fork_arm - 1.0, 0.01)
 
 
 def handle(L: KitLayout):
@@ -266,7 +271,7 @@ def hub_radii(L: KitLayout) -> dict:
     sleeve_in = core - s.sleeve_wall
     rim_out = sleeve_in - s.sleeve_fit
     rim_in = rim_out - s.hub_rim
-    bore = s.pin_d / 2 + s.fit
+    bore = s.axle_major / 2 + s.axle_thread_fit          # outer radius of the hub's thread
     return {"face": face, "core": core, "sleeve_in": sleeve_in, "rim_out": rim_out, "rim_in": rim_in,
             "bore": bore, "boss": bore + s.hub_boss_wall}
 
@@ -310,7 +315,58 @@ def hub(L: KitLayout):
     if cells is not None:
         body = body - cells
     boss = _cyl(r["boss"], -w / 2 - s.hub_boss_extra, w / 2 + s.hub_boss_extra)
-    return (body + boss) - _cyl(r["bore"], -w, w)
+    return (body + boss) - hub_thread(L)
+
+
+def _axle_root(s) -> float:
+    return s.axle_major / 2 - s.axle_depth
+
+
+def hub_thread(L: KitLayout):
+    """The hub's thread (to subtract), built from the same origin as the screw's thread (z = -fork_gap/2,
+    hub frame) so the two are in phase as assembled."""
+    s = L.spec
+    g = L.fork_gap
+    return threads.female_cut(_axle_root(s), s.axle_depth, s.axle_pitch, g, s.axle_thread_fit,
+                              s.axle_thread_axial, lead_in=False).translate((0, 0, -g / 2))
+
+
+def _lock_z(L: KitLayout) -> tuple[float, float]:
+    """(step, end) of the lock thread along the screw, hub frame: the step sits lock_gap outside the -x arm."""
+    s = L.spec
+    step = -L.fork_gap / 2 - s.fork_arm - s.lock_gap
+    return step, step - (s.nut_h + 1.0)
+
+
+def _hex(af: float, z0: float, z1: float):
+    m = _m()
+    return m.CrossSection.circle(af / 2 / math.cos(math.pi / 6), 6).extrude(z1 - z0).translate((0, 0, z0))
+
+
+def screw(L: KitLayout):
+    """The axle screw in the hub frame (axis z; +z = the head, outside the +x arm): hex head, smooth shank
+    (in the +x arm), thread (screws into the hub), smooth thin tip (through the -x arm), lock thread."""
+    m, s = _m(), L.spec
+    g, a = L.fork_gap, s.fork_arm
+    head = _hex(s.axle_head_af, g / 2 + a, g / 2 + a + s.axle_head_h)
+    shank = _cyl(s.axle_major / 2, g / 2 - 0.01, g / 2 + a + 0.01)
+    main = threads.male_thread(_axle_root(s), s.axle_depth, s.axle_pitch, g).translate((0, 0, -g / 2))
+    step, end = _lock_z(L)
+    tip = _cyl(s.axle_tip_d / 2, step, -g / 2 + 0.01)
+    lock = threads.male_thread(s.lock_major / 2 - s.lock_depth, s.lock_depth, s.lock_pitch,
+                               step - end + 0.01).translate((0, 0, end))
+    return m.Manifold.batch_boolean([head, shank, main, tip, lock], m.OpType.Add)
+
+
+def lock_nut(L: KitLayout):
+    """Hex nut on the screw's far end (hub frame), jammed on the step; its thread is in phase with the
+    screw's lock thread (same origin)."""
+    s = L.spec
+    step, end = _lock_z(L)
+    nut = _hex(s.nut_af, step - s.nut_h, step)
+    hole = threads.female_cut(s.lock_major / 2 - s.lock_depth, s.lock_depth, s.lock_pitch, step - end + 0.2,
+                              s.axle_thread_fit, s.axle_thread_axial, lead_in=False).translate((0, 0, end))
+    return nut - hole
 
 
 def sleeve_blank(L: KitLayout, outer_r: float | None = None, width: float | None = None):
@@ -320,17 +376,10 @@ def sleeve_blank(L: KitLayout, outer_r: float | None = None, width: float | None
     r = hub_radii(L)
     w = width or L.wheel_w
     ring = _cyl(outer_r or r["face"], -w / 2, w / 2) - _cyl(r["sleeve_in"], -w, w)
-    slots = [m.Manifold.cube((s.hub_key_h + s.sleeve_fit + 0.2, s.hub_key_w + 2 * s.sleeve_fit, w + 2), True)
-             .translate((r["sleeve_in"] + (s.hub_key_h + s.sleeve_fit) / 2 - 0.1, 0, 0)).rotate((0, 0, a))
+    slots = [m.Manifold.cube((s.hub_key_h + s.sleeve_key_fit + 0.2, s.hub_key_w + 2 * s.sleeve_key_fit, w + 2), True)
+             .translate((r["sleeve_in"] + (s.hub_key_h + s.sleeve_key_fit) / 2 - 0.1, 0, 0)).rotate((0, 0, a))
              for a in _key_angles(L)]
     return ring - m.Manifold.batch_boolean(slots, m.OpType.Add)
-
-
-def pin(L: KitLayout):
-    """Axle pin with a head; its end is flush with the outer face of the arm it is pressed into."""
-    s = L.spec
-    shaft = L.fork_gap + 2 * s.fork_arm
-    return _cyl(s.pin_head_d / 2, 0, s.pin_head_h) + _cyl(s.pin_d / 2, 0, s.pin_head_h + shaft)
 
 
 def marker_ghost(L: KitLayout):
@@ -354,6 +403,7 @@ class KitResult:
     errors: list = field(default_factory=list)
     solids: dict = field(default_factory=dict, repr=False)   # manifolds in the assembly frame (checks)
     print_solids: dict = field(default_factory=dict, repr=False)   # the same parts as they lie on the plate
+    sleeve: object = None           # sleeve.SleeveResult when the sleeve carries a design
 
     @property
     def ok(self) -> bool:
@@ -392,41 +442,45 @@ def build_kit(marker: MarkerProfile | str | None = None, wheel_d: float | None =
     hb = hub(L)
     sl = sleeve if sleeve is not None else sleeve_blank(L)
     hd, hn, cp = head(L), handle(L), cap(L)
-    pn = pin(L)
+    sc, nt = screw(L), lock_nut(L)
     # the wheel: axis along x in the assembly
     hub_world = hb.rotate((0, 90, 0)).translate((0, 0, L.z_axle))
     sleeve_world = sl.rotate((0, 90, 0)).translate((0, 0, L.z_axle))
     gx = L.fork_gap / 2 + spec.fork_arm
-    pin_world = pn.rotate((0, -90, 0)).translate((gx + spec.pin_head_h, 0, L.z_axle))
-    res.solids = {"head": hd, "handle": hn, "cap": cp, "hub": hub_world, "sleeve": sleeve_world, "pin": pin_world,
+    screw_world = sc.rotate((0, 90, 0)).translate((0, 0, L.z_axle))     # same frame as the hub
+    nut_world = nt.rotate((0, 90, 0)).translate((0, 0, L.z_axle))
+    res.solids = {"head": hd, "handle": hn, "cap": cp, "hub": hub_world, "sleeve": sleeve_world,
+                  "screw": screw_world, "nut": nut_world,
                   "marker": marker_ghost(L)}
     res.print_solids = {"head": _on_bed(hd), "handle": _on_bed(hn), "cap": _on_bed(cp), "hub": _on_bed(hb),
-                        "sleeve": _on_bed(sl), "pin": _on_bed(pn)}
+                        "sleeve": _on_bed(sl), "screw": _on_bed(sc.rotate((180, 0, 0))), "nut": _on_bed(nt)}
     res.parts = [
         _part("head", "body", hd, _on_bed(hd), c["body"], (0, 0, 0)),
         _part("handle", "body", hn, _on_bed(hn), c["body"], (0, 0, 45)),
         _part("cap", "body", cp, _on_bed(cp), c["body"], (0, 0, 80)),
         _part("hub", "wheel", hub_world, _on_bed(hb), c["hub"], (0, 0, -30)),
         _part("sleeve", "wheel", sleeve_world, _on_bed(sl), c["sleeve"], (0, 0, -60)),
-        _part("pin", "pin", pin_world, _on_bed(pn), c["pin"], (35, 0, -30)),
+        _part("screw", "pin", screw_world, _on_bed(sc.rotate((180, 0, 0))), c["pin"], (40, 0, -30)),
+        _part("nut", "pin", nut_world, _on_bed(nt), c["pin"], (-35, 0, -30)),
     ]
     if ghost:
         res.parts.append(_part("marker", "ghost", marker_ghost(L), None, c["ghost"], (0, 0, 20), printable=False))
     return res
 
 
-def _pin_holes_bar(L: KitLayout):
-    """A fork-arm-thick bar with the free hole and the press-fit hole, 14 mm apart."""
+def _axle_holes_bar(L: KitLayout):
+    """A fork-arm-thick bar with the two fork holes: the shank's (left) and the tip's (right)."""
     m, s = _m(), L.spec
     bar = m.Manifold.cube((30.0, 2 * L.arm_half_y, s.fork_arm), True).translate((0, 0, s.fork_arm / 2))
-    free = _cyl(s.pin_d / 2 + s.fit, -1, s.fork_arm + 1).translate((-7, 0, 0))
-    tight = _cyl((s.pin_d - s.pin_press) / 2, -1, s.fork_arm + 1).translate((7, 0, 0))
-    return bar - free - tight
+    shank = _cyl(s.axle_major / 2 + s.fit, -1, s.fork_arm + 1).translate((-7, 0, 0))
+    tip = _cyl(s.axle_tip_d / 2 + s.fit, -1, s.fork_arm + 1).translate((7, 0, 0))
+    return bar - shank - tip
 
 
 def calibration_parts(marker: MarkerProfile | str | None = None, spec: RollerSpec = ROLLER) -> KitResult:
     """Small fit tests to print before the kit: marker in the bore + male thread, female thread,
-    a short hub + sleeve (key fit), the tip window, and the pin with a free and a press-fit hole."""
+    the hub (with its thread) + sleeve (press fit), the tip window, the screw + lock nut and a bar with
+    the fork's two axle holes."""
     m = _m()
     mk = MARKERS[marker] if isinstance(marker, str) else (marker or next(iter(MARKERS.values())))
     L = compute_layout(mk, None, spec)
@@ -441,7 +495,8 @@ def calibration_parts(marker: MarkerProfile | str | None = None, spec: RollerSpe
     plate = _cyl(max(L.r_nose, rw + 2.5), 0, s.front_wall) - m.Manifold.cube(
         (L.window[0], L.window[1], 10), True)
     parts = [("cal_thread_male", male), ("cal_thread_female", female), ("cal_hub", hub(L)), ("cal_sleeve", sleeve_blank(L)),
-             ("cal_tip_window", plate), ("cal_pin", pin(L)), ("cal_pin_holes", _pin_holes_bar(L))]
+             ("cal_tip_window", plate), ("cal_screw", screw(L).rotate((180, 0, 0))), ("cal_nut", lock_nut(L)),
+             ("cal_axle_holes", _axle_holes_bar(L))]
     xs = 0.0
     for name, man in parts:
         bb = man.bounding_box()
