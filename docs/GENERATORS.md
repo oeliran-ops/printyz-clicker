@@ -70,5 +70,5 @@ make_order_file() → zip (.printyz-order) → טבלת orders → אימייל�
 |---|---|---|---|---|
 | קליקר שם | `/clicker/name` | `geometry/builder.py` | `engine.py` | באוויר |
 | קליקר צורה | `/clicker/shape` | `geometry/shape_clicker.py` | `shape.py` | באוויר |
-| רולר חותמת | `/roller` | `geometry/roller/`: `markers.py` (פרופיל טוש), `kit.py` (ראש, ידית, פקק, ציר, גלגל), `threads.py`, `export.py` | `generators/roller.py` | בבנייה: הערכה וחלקי כיול מוכנים (`printyz roller-kit`) |
+| רולר חותמת | `/roller` | `geometry/roller/`: `markers.py` (פרופיל טוש), `kit.py` (ראש, ידית, פקק, רכזת, בורג + אום), `sleeve.py` (השרוול עם העיצוב), `threads.py`, `export.py` | `generators/roller.py` | בבנייה: ערכה + שרוול מעוצב (`printyz roller-kit --text "שלום"`) |
 | ליטופן | — | — | — | בהמשך |

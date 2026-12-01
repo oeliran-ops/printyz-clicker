@@ -80,6 +80,15 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--marker", default="posca-pc8k")
     k.add_argument("--diameter", type=float, help="wheel face diameter (mm)")
     k.add_argument("--calibration", action="store_true", help="small fit tests instead of the kit")
+    k.add_argument("--text", help="the design on the sleeve (\\n for a second line)")
+    k.add_argument("--font", default="gf:rubik-700")
+    k.add_argument("--layout", default="repeat", choices=["repeat", "single"])
+    k.add_argument("--copies", type=int, default=0, help="0 = as many as fit")
+    k.add_argument("--border", default="none", choices=["none", "line", "double", "dotted"])
+    k.add_argument("--ornament", default="star")
+    k.add_argument("--style", default="emboss", choices=["emboss", "engrave"])
+    k.add_argument("--size", type=float, default=100.0, help="text size, %% of the largest that fits")
+    k.add_argument("--orientation", default="horizontal", choices=["horizontal", "vertical"])
     k.add_argument("--out", default="out")
     a = ap.parse_args(argv)
     if a.cmd == "roller-kit":
@@ -109,13 +118,24 @@ def _roller_kit(a) -> int:
     from .geometry.roller.kit import build_kit, calibration_parts
 
     t0 = time.time()
-    res = calibration_parts(a.marker) if a.calibration else build_kit(a.marker, a.diameter)
+    if a.calibration:
+        res = calibration_parts(a.marker)
+    elif a.text:
+        from .geometry.roller.sleeve import SleeveDesign, build_roller
+
+        f = FontRegistry.default().fonts.get(a.font)
+        design = SleeveDesign(text=a.text.replace("\\n", "\n"), font_path=str(f.path) if f else "", font_id=a.font,
+                              layout=a.layout, copies=a.copies, border=a.border, ornament=a.ornament,
+                              style=a.style, size_pct=a.size, orientation=a.orientation)
+        res = build_roller(a.marker, a.diameter, design)
+    else:
+        res = build_kit(a.marker, a.diameter)
     for w in res.warnings:
         print("!", w)
     if not res.ok:
         print("\n".join(res.errors))
         return 2
-    name = f"{a.marker}-{'calibration' if a.calibration else 'kit'}"
+    name = f"{a.marker}-{'calibration' if a.calibration else ('roller' if a.text else 'kit')}"
     out = export_kit(res, Path(a.out) / name, name)
     print(out["report"].to_markdown())
     print(f"→ {Path(a.out) / name}  ({time.time() - t0:.1f}s)")

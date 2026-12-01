@@ -70,6 +70,11 @@ def export_kit(res, folder: Path, name: str = "roller", previews: bool = True) -
 
         render(res, folder / f"{name}_assembled.png", "iso", size=(900, 900))
         render(res, folder / f"{name}_exploded.png", "iso", exploded=True, size=(900, 900))
+    sl = getattr(res, "sleeve", None)
+    if sl is not None and sl.impression is not None:
+        (folder / f"{name}_impression.svg").write_text(sl.impression_svg(turns=2), "utf-8")
+        if previews:
+            impression_png(sl, folder / f"{name}_impression.png")
     (folder / "export_summary.json").write_text(json.dumps({
         "name": name, "parts": [p.name for p in parts], "colours": colours,
         "warnings": list(res.warnings), "validation_passed": rep.passed}, ensure_ascii=False, indent=2), "utf-8")
@@ -78,3 +83,35 @@ def export_kit(res, folder: Path, name: str = "roller", previews: bool = True) -
 
 def mesh_bounds(mesh: Mesh) -> np.ndarray:
     return np.vstack([mesh.vertices.min(axis=0), mesh.vertices.max(axis=0)])
+
+
+def impression_png(sl, path: Path, turns: int = 2, ink: str = "#1A1A1A", paper: str = "#C8A273") -> Path:
+    """What the stamp leaves on cardboard: `turns` turns of the wheel, the seam marked with a dotted line."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import PathPatch
+    from matplotlib.path import Path as MPath
+
+    L, W = sl.strip
+    fig, ax = plt.subplots(figsize=(min(16, 2.2 * turns * L / 25), 1.6))
+    for k in range(turns):
+        verts, codes = [], []
+        for poly in sl.impression.to_polygons():
+            verts += [(x + k * L, y) for x, y in poly] + [(0, 0)]
+            codes += [MPath.MOVETO] + [MPath.LINETO] * (len(poly) - 1) + [MPath.CLOSEPOLY]
+        if verts:
+            ax.add_patch(PathPatch(MPath(verts, codes), facecolor=ink, edgecolor="none"))
+        if k:
+            ax.axvline(k * L, color="#6b8f3a", lw=0.6, ls=":")
+    ax.set_xlim(0, turns * L)
+    ax.set_ylim(-W / 2 - 1.5, W / 2 + 1.5)
+    ax.set_aspect("equal")
+    ax.set_facecolor(paper)
+    ax.set_xticks([])
+    ax.set_yticks([])
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    return Path(path)
