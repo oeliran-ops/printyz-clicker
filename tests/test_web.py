@@ -823,3 +823,14 @@ def test_logo_frame_drawn_as_picture_inside_the_svg_is_printed(client):
     assert bb.size.Y > 45                       # the frame (top) and the block (bottom) are both there
     p = client.post("/api/shape/preview", json=SHAPE | {"content": "svg", "svg": d["svg"]}).json()
     assert p["errors"] == []
+
+
+def test_different_colours_never_share_a_filament():
+    """A dark red and a red both look closest to the red filament: they still get two filaments."""
+    from printyz_web.shape import clean_svg, svg_color_layers
+
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="50" fill="#E01010"/>'
+           '<rect y="50" width="100" height="50" fill="#901818"/></svg>')
+    stock = [("w", "#F2F2F2"), ("k", "#2B2B2B"), ("r", "#E01010"), ("br", "#8D6E63")]
+    cols = [h for h, _ in svg_color_layers(clean_svg(svg), stock)]
+    assert len(cols) == 2 and len(set(cols)) == 2

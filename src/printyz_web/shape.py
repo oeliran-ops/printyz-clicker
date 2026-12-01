@@ -319,6 +319,29 @@ def _scale_of(el) -> float:
         return 1.0
 
 
+SAME_COLOUR_DE = 10.0     # colours closer than this (CIE76 Delta E) look the same
+
+
+def _delta_e(a, b) -> float:
+    """How different two RGB colours look (Lab distance)."""
+    return float(((_lab(a) - _lab(b)) ** 2).sum() ** 0.5)
+
+
+def assign_filaments(colours: list, stock_hex: list[str]) -> dict:
+    """{colour: filament hex}: the biggest colour first, each the closest-looking filament that no other
+    colour has taken (only when the stock runs out do two colours share one)."""
+    out, used = {}, set()
+    for c, _ in sorted(colours, key=lambda t: -t[1]):
+        free = [h for h in stock_hex if h not in used] or stock_hex
+        if not free:
+            out[c] = "#%02X%02X%02X" % tuple(int(v) for v in c)
+            continue
+        h = min(free, key=lambda f: _delta_e(c, _rgb(f)))
+        out[c] = h
+        used.add(h)
+    return out
+
+
 def svg_color_layers(svg: str, stock: list[tuple[str, str]], limit: int = MAX_SVG_COLOURS) -> list[tuple[str, str]]:
     """Split a (clean) SVG by fill colour: [(stock hex, layer SVG)] in paint order. Colours covering
     less than MINOR_COLOUR_SHARE of the drawing (edge fringes of a traced logo) join the nearest real
@@ -367,24 +390,33 @@ def svg_color_layers(svg: str, stock: list[tuple[str, str]], limit: int = MAX_SV
 
     real = [c for c in by_rgb if not debris(c)] or [max(by_rgb, key=lambda c: by_rgb[c][0])]
     own = [c if c in real else min(real, key=lambda r: dist(c, r)) for _, c, _, _ in shapes]
-    # 2. every colour -> the nearest filament in stock
-    pal = [h for _, h in stock if _rgb(h)]
+    # 2. colours that look the same (a file's near-identical shades) are one colour
+    areas: dict = {}
+    for c, (_, _, a, _) in zip(own, shapes):
+        areas[c] = areas.get(c, 0.0) + a + 1e-9
+    distinct: list = []
+    for c in sorted(areas, key=lambda x: -areas[x]):
+        twin = next((d for d in distinct if _delta_e(c, d) < SAME_COLOUR_DE), None)
+        if twin is None:
+            distinct.append(c)
+        else:
+            areas[twin] += areas[c]
+    # 3. at most `limit` colours (the shop's limit or the customer's choice): the smallest join the
+    #    closest-looking kept colour
+    kept = sorted(distinct, key=lambda x: -areas[x])[:max(1, limit)]
 
-    def nearest(c, choices):                       # the filament that LOOKS closest (Lab, not raw RGB)
-        lc = _lab(c)
-        return min(choices, key=lambda h: float(((_lab(_rgb(h)) - lc) ** 2).sum()))
+    def to_kept(c):
+        return min(kept, key=lambda d: _delta_e(c, d))
 
-    mapped = [nearest(c, pal) for c in own] if pal else ["#000000"] * len(shapes)
-    area: dict[str, float] = {}
-    for h, (_, _, a, _) in zip(mapped, shapes):
-        area[h] = area.get(h, 0.0) + a + 1e-9
+    # 4. every kept colour gets its own filament - the closest-looking one not taken yet - so two
+    #    different colours of the picture never become one
+    assign = assign_filaments([(c, areas[c]) for c in kept], [h for _, h in stock if _rgb(h)])
+    mapped = [assign[to_kept(c)] for c in own]
+    for h in mapped:
         if h not in order:
             order.append(h)
     if len(order) == 1:
         return [(order[0], svg)]
-    keep = sorted(order, key=lambda h: -area[h])[:max(1, limit)]
-    mapped = [h if h in keep else nearest(_rgb(h), keep) for h in mapped]
-    order = [h for h in order if h in keep]
     layers = []
     for colour in order:
         tree = copy.deepcopy(root)
@@ -819,56 +851,6 @@ def _lab(rgb):
     return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])], -1)
 
 
-def _stock_colours(rgb, mask, stock_hex: list[str], limit: int, want: int = 0):
-    """Every pixel of the drawing goes to the filament in stock that looks closest (Lab); the filaments
-    that really cover the picture are kept (at least IMAGE_MIN_SHARE, not just a thin anti-aliasing
-    fringe between two others), at most `limit`. `want` = the customer's number. Returns
-    (hexes, labels, detected) with labels indexing hexes, -1 outside the drawing."""
-    import numpy as np
-
-    pal = np.array([_rgb(h) for h in stock_hex], dtype=float)
-    plab = _lab(pal)
-    px = _lab(rgb[mask])
-    near = np.argmin(((px[:, None, :] - plab[None]) ** 2).sum(2), axis=1)
-    share = np.bincount(near, minlength=len(pal)) / max(len(px), 1)
-    lab_map = np.full(mask.shape, -1, dtype=np.int16)
-    lab_map[mask] = near
-
-    def thickness(i):
-        m = lab_map == i
-        inner = m.copy()
-        inner[1:, :] &= m[:-1, :]
-        inner[:-1, :] &= m[1:, :]
-        inner[:, 1:] &= m[:, :-1]
-        inner[:, :-1] &= m[:, 1:]
-        return m.sum() / max((m & ~inner).sum(), 1)
-
-    def between(i, among):
-        for a in among:
-            for b in among:
-                if a >= b or i in (a, b):
-                    continue
-                ab = plab[b] - plab[a]
-                t = np.clip(np.dot(plab[i] - plab[a], ab) / max(np.dot(ab, ab), 1e-9), 0, 1)
-                if 0.1 < t < 0.9 and np.linalg.norm(plab[a] + t * ab - plab[i]) < 18:
-                    return True
-        return False
-
-    ranked = [int(i) for i in np.argsort(-share) if share[i] > 0]
-    # a colour counts when it covers enough of the picture, or is a small but solid patch (an eye, a
-    # badge) - scattered noise and 1-2 px edge fringes are not colours
-    real = [i for i in ranked if share[i] >= IMAGE_MIN_SHARE or (share[i] >= 0.004 and thickness(i) >= 4.0)] \
-        or ranked[:1]
-    real = [i for i in real if not (len(real) > 2 and thickness(i) < 2.5 and between(i, real))] or real[:1]
-    detected = min(len(real), limit)
-    n = min(want, limit) if want else detected
-    chosen = (real + [i for i in ranked if i not in real])[:max(1, n)]
-    sub = np.argmin(((px[:, None, :] - plab[chosen][None]) ** 2).sum(2), axis=1)
-    labels = np.full(mask.shape, -1, dtype=np.int16)
-    labels[mask] = sub
-    return [stock_hex[i] for i in chosen], labels, detected
-
-
 def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]] | None = None,
                  limit: int = MAX_SVG_COLOURS, want: int = 0) -> dict:
     """A customer's picture (PNG / JPG / WEBP) -> an SVG drawing for the inlay, in up to MAX_SVG_COLOURS
@@ -913,13 +895,11 @@ def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]]
     pal = [h for _, h in (stock or []) if _rgb(h)]
     # smooth photo noise a little before deciding colours (edges stay sharp with a median)
     rgb = np.asarray(Image.fromarray(rgb.astype(np.uint8)).filter(ImageFilter.MedianFilter(3))).astype(np.int16)
-    if pal:          # straight to the filaments in stock: the closest-looking colour for every part
-        hexes0, labels, detected = _stock_colours(rgb, mask, pal, limit, want)
-        centres = np.array([_rgb(h) for h in hexes0], dtype=float)
-    else:
-        centres, labels = _picture_colours(rgb, mask, min(want, limit), exact=True) if want else \
-            _picture_colours(rgb, mask, limit)
-        detected = len(centres)
+    # the picture's OWN colours (as many as it really has, at most the limit); each becomes its own
+    # layer and gets its own filament later, so the result stays as close to the picture as possible
+    detected = len(_picture_colours(rgb, mask, limit)[0])
+    centres, labels = _picture_colours(rgb, mask, min(want, limit), exact=True) if want else \
+        _picture_colours(rgb, mask, limit)
     # tidy the colour map: a 3x3 majority filter removes single stray pixels on colour edges
     lab_img = Image.fromarray((labels + 1).astype(np.uint8)).filter(ImageFilter.ModeFilter(3))
     labels = np.asarray(lab_img).astype(np.int16) - 1
@@ -950,14 +930,11 @@ def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]]
     colours = [c for c, _ in layers] if len(layers) > 1 else []
     # preview: the figure in the filament colours it will be printed in, on white
     out = np.full((h, w, 3), 255, dtype=np.uint8)
+    fil = assign_filaments([(_rgb(hexes[n]), float((mask if n == 0 else labels == i).sum()))
+                            for n, i in enumerate(order)], pal) if pal else {}
     for n, i in enumerate(order):
         sel = mask if n == 0 else (labels == i)
-        hx = hexes[n]
-        if stock:
-            pal = [hh for _, hh in stock if _rgb(hh)]
-            c0 = _rgb(hx)
-            hx = min(pal, key=lambda hh: sum((a - b) ** 2 for a, b in zip(c0, _rgb(hh)))) if pal else hx
-        out[sel] = _rgb(hx)
+        out[sel] = _rgb(fil.get(_rgb(hexes[n]), hexes[n]))
     buf = io.BytesIO()
     Image.fromarray(out).save(buf, "PNG")
     return {"svg": svg, "preview": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(),
