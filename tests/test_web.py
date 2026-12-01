@@ -701,6 +701,37 @@ def test_picture_colours_are_its_real_colours():
     assert len(image_to_svg(picture(2), False, stock, 4, want=4)["colors"]) <= 4
 
 
+def test_picture_parts_get_the_closest_looking_filament():
+    """Skin, jeans, a white shirt: each part gets the stock colour that looks closest."""
+    import io
+
+    from PIL import Image, ImageDraw, ImageFilter
+
+    from printyz_web.shape import image_to_svg
+
+    stock = [("w", "#F2F2F2"), ("k", "#2B2B2B"), ("y", "#FFD400"), ("g", "#A0A0A0"), ("r", "#E01010"),
+             ("b", "#1E5FD9"), ("br", "#8D6E63"), ("skin", "#EBC9A0")]
+    im = Image.new("RGB", (600, 900), (120, 170, 120))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle((170, 300, 430, 620), 40, fill=(235, 235, 230))
+    d.rectangle((210, 600, 390, 860), fill=(70, 100, 160))
+    d.ellipse((230, 110, 370, 280), fill=(225, 185, 150))
+    buf = io.BytesIO()
+    im.filter(ImageFilter.GaussianBlur(1.2)).save(buf, "JPEG", quality=85)
+    r = image_to_svg(buf.getvalue(), False, stock, 4)
+    assert set(r["colors"]) == {"#F2F2F2", "#1E5FD9", "#EBC9A0"} and r["detected"] == 3
+
+
+def test_specks_in_a_file_are_left_out_not_refused():
+    from printyz_web.shape import MAX_PIECES, check_drawing
+
+    dots = "".join(f'<circle cx="{5 + (i % 12) * 8}" cy="{80 + (i // 12) * 2}" r="0.08"/>' for i in range(MAX_PIECES + 20))
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="10" y="10" width="80" height="60"/>'
+           f'{dots}</svg>')
+    out = check_drawing(svg)
+    assert out["pieces"] == 1 and out["left_out"] >= MAX_PIECES
+
+
 def test_owner_can_stop_mails_to_a_broken_address(client):
     csrf, _ = login(client)
     r = client.post("/api/orders", json={"design": DESIGN, "customer": new_customer() | {"email": "broken@example.com"}})

@@ -370,8 +370,9 @@ def svg_color_layers(svg: str, stock: list[tuple[str, str]], limit: int = MAX_SV
     # 2. every colour -> the nearest filament in stock
     pal = [h for _, h in stock if _rgb(h)]
 
-    def nearest(c, choices):
-        return min(choices, key=lambda h: dist(c, _rgb(h)))
+    def nearest(c, choices):                       # the filament that LOOKS closest (Lab, not raw RGB)
+        lc = _lab(c)
+        return min(choices, key=lambda h: float(((_lab(_rgb(h)) - lc) ** 2).sum()))
 
     mapped = [nearest(c, pal) for c in own] if pal else ["#000000"] * len(shapes)
     area: dict[str, float] = {}
@@ -806,6 +807,68 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False):
     return c, labels
 
 
+def _lab(rgb):
+    """sRGB (0-255, any shape ...x3) -> CIE Lab: distances there match how different colours look."""
+    import numpy as np
+
+    c = np.asarray(rgb, dtype=float) / 255.0
+    c = np.where(c > 0.04045, ((c + 0.055) / 1.055) ** 2.4, c / 12.92)
+    m = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]])
+    xyz = c @ m.T / np.array([0.95047, 1.0, 1.08883])
+    f = np.where(xyz > 0.008856, np.cbrt(xyz), 7.787 * xyz + 16 / 116)
+    return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])], -1)
+
+
+def _stock_colours(rgb, mask, stock_hex: list[str], limit: int, want: int = 0):
+    """Every pixel of the drawing goes to the filament in stock that looks closest (Lab); the filaments
+    that really cover the picture are kept (at least IMAGE_MIN_SHARE, not just a thin anti-aliasing
+    fringe between two others), at most `limit`. `want` = the customer's number. Returns
+    (hexes, labels, detected) with labels indexing hexes, -1 outside the drawing."""
+    import numpy as np
+
+    pal = np.array([_rgb(h) for h in stock_hex], dtype=float)
+    plab = _lab(pal)
+    px = _lab(rgb[mask])
+    near = np.argmin(((px[:, None, :] - plab[None]) ** 2).sum(2), axis=1)
+    share = np.bincount(near, minlength=len(pal)) / max(len(px), 1)
+    lab_map = np.full(mask.shape, -1, dtype=np.int16)
+    lab_map[mask] = near
+
+    def thickness(i):
+        m = lab_map == i
+        inner = m.copy()
+        inner[1:, :] &= m[:-1, :]
+        inner[:-1, :] &= m[1:, :]
+        inner[:, 1:] &= m[:, :-1]
+        inner[:, :-1] &= m[:, 1:]
+        return m.sum() / max((m & ~inner).sum(), 1)
+
+    def between(i, among):
+        for a in among:
+            for b in among:
+                if a >= b or i in (a, b):
+                    continue
+                ab = plab[b] - plab[a]
+                t = np.clip(np.dot(plab[i] - plab[a], ab) / max(np.dot(ab, ab), 1e-9), 0, 1)
+                if 0.1 < t < 0.9 and np.linalg.norm(plab[a] + t * ab - plab[i]) < 18:
+                    return True
+        return False
+
+    ranked = [int(i) for i in np.argsort(-share) if share[i] > 0]
+    # a colour counts when it covers enough of the picture, or is a small but solid patch (an eye, a
+    # badge) - scattered noise and 1-2 px edge fringes are not colours
+    real = [i for i in ranked if share[i] >= IMAGE_MIN_SHARE or (share[i] >= 0.004 and thickness(i) >= 4.0)] \
+        or ranked[:1]
+    real = [i for i in real if not (len(real) > 2 and thickness(i) < 2.5 and between(i, real))] or real[:1]
+    detected = min(len(real), limit)
+    n = min(want, limit) if want else detected
+    chosen = (real + [i for i in ranked if i not in real])[:max(1, n)]
+    sub = np.argmin(((px[:, None, :] - plab[chosen][None]) ** 2).sum(2), axis=1)
+    labels = np.full(mask.shape, -1, dtype=np.int16)
+    labels[mask] = sub
+    return [stock_hex[i] for i in chosen], labels, detected
+
+
 def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]] | None = None,
                  limit: int = MAX_SVG_COLOURS, want: int = 0) -> dict:
     """A customer's picture (PNG / JPG / WEBP) -> an SVG drawing for the inlay, in up to MAX_SVG_COLOURS
@@ -847,31 +910,39 @@ def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]]
     if mask.mean() < 0.005:
         raise ValueError("לא נמצא ציור בתמונה. נסו תמונה עם רקע אחיד או שקוף, או לחצו על 'הפוך צבעים'.")
     limit = max(1, min(MAX_SVG_COLOURS, limit))
-    auto = _picture_colours(rgb, mask, limit)[0]
     pal = [h for _, h in (stock or []) if _rgb(h)]
-    # the real number of colours, as printed: picture colours that become the same filament are one
-    detected = len({min(pal, key=lambda h: sum((a - b) ** 2 for a, b in zip(c, _rgb(h)))) for c in auto}) \
-        if pal else len(auto)
-    centres, labels = _picture_colours(rgb, mask, min(want, limit), exact=True) if want else \
-        _picture_colours(rgb, mask, limit)
+    # smooth photo noise a little before deciding colours (edges stay sharp with a median)
+    rgb = np.asarray(Image.fromarray(rgb.astype(np.uint8)).filter(ImageFilter.MedianFilter(3))).astype(np.int16)
+    if pal:          # straight to the filaments in stock: the closest-looking colour for every part
+        hexes0, labels, detected = _stock_colours(rgb, mask, pal, limit, want)
+        centres = np.array([_rgb(h) for h in hexes0], dtype=float)
+    else:
+        centres, labels = _picture_colours(rgb, mask, min(want, limit), exact=True) if want else \
+            _picture_colours(rgb, mask, limit)
+        detected = len(centres)
     # tidy the colour map: a 3x3 majority filter removes single stray pixels on colour edges
     lab_img = Image.fromarray((labels + 1).astype(np.uint8)).filter(ImageFilter.ModeFilter(3))
     labels = np.asarray(lab_img).astype(np.int16) - 1
     labels[~mask] = -1
     order = sorted(range(len(centres)), key=lambda i: -(labels == i).sum())
     hexes = ["#%02X%02X%02X" % tuple(int(round(v)) for v in centres[i]) for i in order]
-    paths, pieces = [], 0
-    for n, i in enumerate(order):
-        layer = mask if n == 0 else (labels == i)          # the whole figure first, details over it
-        d = trace_mask(layer)
-        if not d:
-            continue
-        pieces += len(d)
-        paths.append(f'<path fill="{hexes[n]}" fill-rule="evenodd" d="{" ".join(d)}"/>')
+    # a very busy picture is simplified automatically (smaller specks left out, smoother outlines) -
+    # the figure and its main details stay; only if even that is not enough is it refused
+    for min_area, smooth in ((6.0, 0.6), (20.0, 0.9), (50.0, 1.2), (120.0, 1.6)):
+        paths, pieces = [], 0
+        for n, i in enumerate(order):
+            layer = mask if n == 0 else (labels == i)          # the whole figure first, details over it
+            d = trace_mask(layer, simplify=smooth, min_area=min_area)
+            if not d:
+                continue
+            pieces += len(d)
+            paths.append(f'<path fill="{hexes[n]}" fill-rule="evenodd" d="{" ".join(d)}"/>')
+        if pieces <= 600:
+            break
     if not paths:
         raise ValueError("לא נמצא ציור בתמונה.")
     if pieces > 600:
-        raise ValueError("התמונה מורכבת מדי להדפסה. נסו ציור פשוט יותר.")
+        raise ValueError("התמונה מורכבת מדי להדפסה גם אחרי פישוט אוטומטי. נסו ציור פשוט יותר.")
     h, w = mask.shape
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">{"".join(paths)}</svg>'
     check_drawing(svg)
@@ -912,25 +983,38 @@ def check_drawing(svg: str) -> dict:
         except Exception as e:  # noqa: BLE001
             raise ValueError("לא הצלחנו לקרוא את הציור: " + str(e).split(" / ")[0]) from e
     k = CHECK_SIZE / 10.0                                     # svg_sketch normalises to a 10-unit box
-    faces = [x for x in sk.faces() if x.is_valid]
-    if len(faces) != len(sk.faces()):
-        raise ValueError("הציור מכיל צורות פגומות שלא ניתן להדפיס. נסו קובץ אחר.")
-    if len(faces) > MAX_PIECES:
-        raise ValueError(f"בציור יש {len(faces)} חלקים נפרדים – יותר מדי להדפסה (עד {MAX_PIECES}). "
-                         "נסו ציור פשוט יותר או עם פחות פרטים.")
-    tiny = [x for x in faces if x.area * k * k < 1.0]
-    if tiny and len(tiny) == len(faces):
-        raise ValueError("הציור מורכב רק מנקודות קטנות מאוד שלא יודפסו. נסו ציור עם צורות גדולות יותר.")
-    widths = []
-    for x in faces:
+    # small problems are fixed automatically, nothing essential changes: a damaged piece is repaired
+    # (or left out when it is a speck), specks and hair-thin slivers do not count - they are left out
+    # when the clicker is built
+    faces, total = [], sum(x.area for x in sk.faces()) or 1.0
+    for x in sk.faces():
+        if not x.is_valid:
+            try:
+                x = x.fix()
+            except Exception:  # noqa: BLE001
+                pass
+        if x.is_valid:
+            faces.append(x)
+        elif x.area / total > 0.02:
+            raise ValueError("הציור מכיל צורות פגומות שלא ניתן להדפיס. נסו קובץ אחר.")
+    if not faces:
+        raise ValueError("לא נמצאו צורות מלאות בקובץ.")
+
+    def width(x):
         per = sum(e.length for e in x.edges())
-        if per > 0 and x.area * k * k >= 1.0:
-            widths.append(2 * x.area / per * k)
-    thin = min(widths) if widths else 0.0
-    if thin < MIN_LINE:
+        return 2 * x.area / per * k if per > 0 else 0.0
+
+    real = [x for x in faces if x.area * k * k >= 1.0 and width(x) >= MIN_LINE]
+    if not real:
+        raise ValueError("הציור מורכב רק מנקודות או קווים זעירים שלא יודפסו. נסו ציור עם צורות גדולות יותר.")
+    if sum(x.area for x in real) < 0.9 * sum(x.area for x in faces):      # more than specks would be lost
+        thin = min(width(x) for x in faces)
         raise ValueError(f"יש בציור קווים דקים מאוד ({thin:.1f} מ\"מ בגודל הדפסה רגיל) – דקים מדי גם לעיבוי אוטומטי. "
                          "נסו ציור עם קווים עבים יותר.")
-    return {"pieces": len(faces), "thinnest": round(thin, 2)}
+    if len(real) > MAX_PIECES:
+        raise ValueError(f"בציור יש {len(real)} חלקים נפרדים – יותר מדי להדפסה (עד {MAX_PIECES}). "
+                         "נסו ציור פשוט יותר או עם פחות פרטים.")
+    return {"pieces": len(real), "left_out": len(faces) - len(real)}
 
 
 def check_svg_upload(svg: str, stock: list[tuple[str, str]], limit: int = MAX_SVG_COLOURS, want: int = 0) -> dict:
