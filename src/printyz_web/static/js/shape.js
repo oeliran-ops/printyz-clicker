@@ -21,7 +21,7 @@ const state = {
   shape: "heart", size: 43, content: "icon", icon: "heart", lines: ["שם"], font: null,
   svg: "", svgName: "", svgSource: "", layerColors: [],
   scale_pct: 70, rotation: 0, offset_x: 0, offset_y: 0,
-  colors: {}, keychain: { enabled: true, side: "bottom" }, iconCat: null, bottomText: "",
+  colors: {}, keychain: { enabled: true, side: "top" }, kcOffset: 0, iconCat: null, bottomText: "",
 };
 let currentStep = "shape";
 const view = { exploded: false, show_switch: false, cut: false };
@@ -53,7 +53,8 @@ function restoreDesign(d) {                      // everything checked against t
   for (const k of ["scale_pct", "rotation", "offset_x", "offset_y"]) if (Number.isFinite(+d[k])) state[k] = +d[k];
   for (const w of ["plate", "content", "body", "bottom"]) if (d.colors && okHex(d.colors[w])) state.colors[w] = d.colors[w];
   if (typeof d.bottomText === "string") state.bottomText = d.bottomText.slice(0, 40);
-  if (d.keychain) state.keychain = { enabled: d.keychain.enabled !== false, side: SIDES[d.keychain.side] ? d.keychain.side : "bottom" };
+  if (d.keychain) state.keychain = { enabled: d.keychain.enabled !== false, side: SIDES[d.keychain.side] ? d.keychain.side : "top" };
+  if (Number.isFinite(+d.kcOffset)) state.kcOffset = Math.max(-20, Math.min(20, +d.kcOffset));
   if (typeof d.iconCat === "string") state.iconCat = d.iconCat;
 }
 
@@ -115,7 +116,7 @@ function design() {
     svg: contentKind() === "svg" ? state.svg : "", layer_colors: state.layerColors,
     svg_source: contentKind() === "svg" ? state.content : "",
     scale_pct: state.scale_pct, rotation: state.rotation, offset_x: state.offset_x, offset_y: state.offset_y,
-    colors: state.colors, keychain: state.keychain, show_switch: view.show_switch,
+    colors: state.colors, keychain: { ...state.keychain, offset: state.kcOffset }, show_switch: view.show_switch,
     bottom_text: cfg.features && cfg.features.bottom_text ? state.bottomText : "" };
 }
 
@@ -358,9 +359,16 @@ function renderKeychain() {
     (v) => { state.keychain.enabled = v === "on"; $("#kc-opts").hidden = v !== "on"; update(); },
     (v) => (v === "on" ? "🔑 עם מחזיק" : "בלי מחזיק"));
   $("#kc-opts").hidden = !state.keychain.enabled;
-  optionGroup($("#kc-side"), Object.keys(SIDES), state.keychain.side, (v) => { state.keychain.side = v; update(); }, (v) => SIDES[v]);
+  optionGroup($("#kc-side"), Object.keys(SIDES), state.keychain.side, (v) => {
+    state.keychain.side = v; state.kcOffset = 0; sliders.kcoff && sliders.kcoff(); kcLabel(); update();
+  }, (v) => SIDES[v]);
+  kcLabel();
 }
 
+function kcLabel() {                                    // the slider moves the tab along its side
+  const along = state.keychain.side === "left" || state.keychain.side === "right";
+  $("#kcoff-label").textContent = along ? "הזזה למעלה / למטה" : "הזזה ימינה / שמאלה";
+}
 function setMoveRange() {
   const lim = Math.round(state.size / 2);
   for (const id of ["ox", "oy"]) { $(`#${id}`).min = $(`#${id}-n`).min = -lim; $(`#${id}`).max = $(`#${id}-n`).max = lim; }
@@ -519,6 +527,7 @@ async function init() {
   slider("scale", "scale_pct");
   slider("rot", "rotation");
   slider("ox", "offset_x"); slider("oy", "offset_y");
+  slider("kcoff", "kcOffset");
   $("#font-shape").addEventListener("click", () => go("font"));
   $("#font-open").addEventListener("click", () => go("font"));
   $("#reset-pos").addEventListener("click", () => {

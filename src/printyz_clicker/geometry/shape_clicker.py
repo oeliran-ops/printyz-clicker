@@ -169,6 +169,8 @@ class ShapeSpec:
     body_color: str = "#F2F2F2"
     keychain: bool = True
     keychain_side: str = "top"
+    keychain_offset: float = 0.0         # mm along the side from its middle: + = right (top / bottom side)
+                                         # or up (left / right side); kept on the shape's edge
     warnings: list[str] = field(default_factory=list)
 
 
@@ -766,6 +768,18 @@ def bottom_text_solid(spec: ShapeSpec, outline: Sketch, z0: float, cx: float, cy
 
 
 KC_SIDE_ANGLE = {"top": 0.0, "right": 90.0, "bottom": 180.0, "left": -90.0}   # rotates that side to +Y
+KC_MAX_OFFSET = 20.0     # mm: the customer's slider range (the tab is kept on the shape's edge anyway)
+
+
+def keychain_x(spec: ShapeSpec, x0: float, x1: float, width: float) -> float:
+    """Where the tab sits along its side (in the frame where that side is +Y): the middle of the shape's
+    side, moved by keychain_offset, never past the shape's ends."""
+    off = max(-KC_MAX_OFFSET, min(KC_MAX_OFFSET, spec.keychain_offset))
+    if spec.keychain_side in ("bottom", "right"):       # turned to +Y these sides run the other way
+        off = -off
+    mid = (x0 + x1) / 2
+    lim = max(0.0, min((x1 - x0) / 2 - width / 2 - 2.0, (x1 - x0) * 0.3))
+    return mid + max(-lim, min(lim, off))
 
 
 def shaped_base(spec: ShapeSpec, outline: Sketch, body, body_spec, cx: float, cy: float, top: float):
@@ -794,10 +808,12 @@ def shaped_base(spec: ShapeSpec, outline: Sketch, body, body_spec, cx: float, cy
     if spec.keychain:
         k = KeychainSpec()
         a = KC_SIDE_ANGLE.get(spec.keychain_side, 0.0)
-        reach = (Rot(0, 0, a) * outline).bounding_box().max.Y          # shape edge on that side
+        rb = (Rot(0, 0, a) * outline).bounding_box()                  # that side turned to +Y
+        reach = rb.max.Y                                                # shape edge on that side
+        xc = keychain_x(spec, rb.min.X, rb.max.X, k.width)
         length = reach + k.length
-        tab = Sketch() + Pos(0, length / 2) * RectangleRounded(k.width, length, k.corner_radius)
-        tab -= Pos(0, reach + k.length - k.hole_diameter / 2 - 2.0) * Circle(k.hole_diameter / 2)
+        tab = Sketch() + Pos(xc, length / 2) * RectangleRounded(k.width, length, k.corner_radius)
+        tab -= Pos(xc, reach + k.length - k.hole_diameter / 2 - 2.0) * Circle(k.hole_diameter / 2)
         tab = Rot(0, 0, -a) * tab
         tab_solid = Pos(cx, cy, z0) * extrude(Sketch(tab.faces()), min(k.thickness, floor - z0))
         # only outside the shape (overlapping its solid edge a little): never into the switch pocket
@@ -882,7 +898,7 @@ def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
         res.fitted_scale_pct = fit if spec.shape != "outline" else None
         cols = (list(spec.layer_colors) + [spec.content_color] * len(solids)) if len(solids) > 1 else [spec.content_color]
         inlays = [(cols[i], x) for i, x in enumerate(solids)]
-        base, base_text = _cached(("base", spec.keychain, spec.keychain_side, spec.bottom_text,
+        base, base_text = _cached(("base", spec.keychain, spec.keychain_side, round(spec.keychain_offset, 2), spec.bottom_text,
                                    spec.bottom_font_path) + key,
                                   lambda: shaped_base(spec, outline, body_part.solid, mech.body, dx, dy, rim))
     except ValueError as e:

@@ -15,7 +15,7 @@ from printyz_clicker.text.engine import sync_keys_from_text
 from .pricing import PricingRules, price
 
 # Raise when the printed geometry changes: saved print files of existing orders are then rebuilt.
-GEOMETRY_VERSION = 5
+GEOMETRY_VERSION = 6
 
 _FONTS = None
 _MESH_CACHE: dict[int, tuple[object, dict]] = {}
@@ -43,7 +43,7 @@ def warm_up() -> bool:
         for sid in SHAPES:
             full_base_size(sid)
         shape_preview({"shape": "heart", "size": 43, "content": "icon", "icon": "heart",
-                       "keychain": {"enabled": True, "side": "bottom"}}, CustomerPolicy().to_dict(), {}, [])
+                       "keychain": {"enabled": True, "side": "top"}}, CustomerPolicy().to_dict(), {}, [])
     except Exception:  # noqa: BLE001 - warming up must never stop the site
         pass
     return True
@@ -105,6 +105,10 @@ def sanitize(data: dict, policy: CustomerPolicy) -> tuple[Project, list[str]]:
     p.keychain.enabled = bool(kc.get("enabled")) and policy.keychain
     p.keychain.side = kc.get("side") if kc.get("side") in ("top", "bottom", "left", "right") else "top"
     p.keychain.shape = kc.get("shape") if kc.get("shape") in ("rounded", "round", "square") else "rounded"
+    try:
+        p.keychain.offset = round(max(-40.0, min(40.0, float(kc.get("offset", 0) or 0))), 1)
+    except (TypeError, ValueError):
+        p.keychain.offset = 0.0
     cols = data.get("colors", {})
     p.colors.body = cols.get("body") if policy.color_allowed(cols.get("body", "")) else policy.default_body
     p.colors.cap = cols.get("cap") if policy.color_allowed(cols.get("cap", "")) else policy.default_cap

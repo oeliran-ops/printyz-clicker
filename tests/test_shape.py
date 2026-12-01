@@ -167,3 +167,39 @@ def test_keychain_tab_sticks_out_of_the_chosen_side(fonts):
     a, b = _part(with_kc, "body").solid.bounding_box(), _part(without, "body").solid.bounding_box()
     assert a.max.X > b.max.X + 5 and abs(a.max.Y - b.max.Y) < 0.1
     assert validate(with_kc).passed
+
+
+def _tab_hole(base, z: float = 1.0):
+    """Centre of the keychain hole: the inner (hole) wire of the base's section near the bottom."""
+    from build123d import Plane, Rectangle
+
+    sec = base & (Plane.XY.offset(z) * Rectangle(400, 400)).faces()[0]
+    holes = [w for f in sec.faces() for w in f.inner_wires()]
+    small = min(holes, key=lambda w: w.bounding_box().size.X)
+    return small.bounding_box().center()
+
+
+def test_keychain_defaults_to_the_middle_of_the_top_and_moves_with_the_slider(fonts):
+    for shape in ("heart", "star", "outline"):
+        spec = ShapeSpec(shape=shape, size=50, content="text" if shape == "outline" else "none", text="אבגדה",
+                         font_path=str(next(f.path for f in fonts.customer_fonts() if f.id == "gf:rubik-700")))
+        res = build_shape_clicker(spec, fonts)
+        assert res.ok, res.errors
+        base = _part(res, "body").solid
+        bb = base.bounding_box()
+        h = _tab_hole(base)
+        assert h.Y > bb.center().Y                                     # top side
+        body_x = _part(res, "cap").solid.bounding_box().center().X     # the shape's middle
+        assert abs(h.X - body_x) < 1.0, shape
+    import dataclasses
+
+    moved = build_shape_clicker(dataclasses.replace(ShapeSpec(shape="heart", size=50, content="none"),
+                                                    keychain_offset=6), fonts)
+    assert validate(moved).passed
+    assert _tab_hole(_part(moved, "body").solid).X == pytest.approx(
+        _tab_hole(_part(build_shape_clicker(ShapeSpec(shape="heart", size=50, content="none"), fonts),
+                        "body").solid).X + 6, abs=0.3)
+    left = build_shape_clicker(ShapeSpec(shape="circle", size=50, content="none", keychain_side="left",
+                                         keychain_offset=5), fonts)
+    hl = _tab_hole(_part(left, "body").solid)
+    assert hl.X < 0 and hl.Y == pytest.approx(5, abs=0.3)            # on the left, moved up

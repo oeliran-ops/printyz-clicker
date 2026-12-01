@@ -565,6 +565,17 @@ def test_colourful_svg_is_checked_and_printed_in_up_to_three_colours(client):
     assert p["errors"] == [] and any(x["role"] == "legend" for x in p["parts"])
 
 
+def test_svg_with_four_colours_keeps_four():
+    from printyz_web.shape import MAX_SVG_COLOURS, clean_svg, svg_color_layers
+
+    four = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#F2F2F2"/>'
+            '<rect x="10" y="10" width="35" height="35" fill="#2B2B2B"/><rect x="55" y="10" width="35" height="35" fill="#FFD400"/>'
+            '<rect x="10" y="55" width="80" height="35" fill="#D32F2F"/><circle cx="50" cy="72" r="12" fill="#1565C0"/></svg>')
+    stock = [("w", "#F2F2F2"), ("k", "#2B2B2B"), ("y", "#FFD400"), ("r", "#D32F2F"), ("b", "#1565C0")]
+    cols = [h for h, _ in svg_color_layers(clean_svg(four), stock)]
+    assert MAX_SVG_COLOURS == 4 and len(cols) == 4 and len(set(cols)) == 4      # 5 colours -> the 4 largest
+
+
 def test_same_order_twice_is_one_order(client):
     before = len(client.app.state.db.orders())
     body = {"product": "shape", "design": SHAPE | {"size": 52}, "customer": CUSTOMER | {"email": "twice@example.com"}}

@@ -211,7 +211,7 @@ def clean_svg(text: str) -> str:
     return out
 
 
-MAX_SVG_COLOURS = 3
+MAX_SVG_COLOURS = 4
 _NAMED = {"black": "#000000", "white": "#ffffff", "red": "#ff0000", "green": "#008000", "blue": "#0000ff",
           "yellow": "#ffff00", "orange": "#ffa500", "purple": "#800080", "pink": "#ffc0cb", "gray": "#808080",
           "grey": "#808080", "brown": "#a52a2a", "navy": "#000080", "gold": "#ffd700", "silver": "#c0c0c0"}
@@ -478,6 +478,10 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
     kc = data.get("keychain") or {}
     spec.keychain = bool(kc.get("enabled", True)) and policy.keychain
     spec.keychain_side = kc.get("side") if kc.get("side") in ("top", "bottom", "left", "right") else "top"
+    try:
+        spec.keychain_offset = round(max(-20.0, min(20.0, float(kc.get("offset", 0) or 0))), 1)
+    except (TypeError, ValueError):
+        spec.keychain_offset = 0.0
     # text under the base: a developer option, only when the shop switched it on (set by the server)
     if (data.get("_features") or {}).get("bottom_text"):
         lines = [ln.strip()[:20] for ln in str(data.get("bottom_text", "")).splitlines() if ln.strip()][:2]
@@ -551,7 +555,7 @@ def project_dict(spec, svg: str) -> dict:
     """What an order stores to rebuild the exact clicker later (Bambu export, admin)."""
     d = {k: getattr(spec, k) for k in ("shape", "size", "content", "with_text", "icon", "text", "scale_pct",
                                        "offset_x", "offset_y", "rotation", "plate_color", "content_color",
-                                       "body_color", "keychain", "keychain_side", "font_id", "layer_colors",
+                                       "body_color", "keychain", "keychain_side", "keychain_offset", "font_id", "layer_colors",
                                        "bottom_text", "bottom_font_id", "bottom_color")}
     return {"product": "shape", "spec": d, "font": spec.font_id, "svg": svg, "svg_layers": list(spec.svg_layers)}
 

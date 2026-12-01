@@ -15,7 +15,7 @@ let cfg = null;
 const state = {
   text: "שלום", font: null, mode: "flush", size_pct: 100, keycap: "standard",
   layout: { style: "row", rows: 2, cols: 3 }, texture: "smooth",
-  keychain: { enabled: false, side: "top", shape: "rounded" },
+  keychain: { enabled: false, side: "top", shape: "rounded", offset: 0 },
   colors: {}, extras: [],
 };
 let pickedSymbol = null;
@@ -46,7 +46,8 @@ function restoreDesign(d) {
   if (ok(d.texture, cfg.textures)) state.texture = d.texture;
   if (d.layout && ok(d.layout.style, cfg.layouts)) state.layout = { style: d.layout.style, rows: +d.layout.rows || 2, cols: +d.layout.cols || 3 };
   if (+d.size_pct >= 50 && +d.size_pct <= 100) state.size_pct = +d.size_pct;
-  if (d.keychain && cfg.keychain) state.keychain = { enabled: !!d.keychain.enabled, side: d.keychain.side || "top", shape: d.keychain.shape || "rounded" };
+  if (d.keychain && cfg.keychain) state.keychain = { enabled: !!d.keychain.enabled, side: d.keychain.side || "top", shape: d.keychain.shape || "rounded",
+    offset: Number.isFinite(+d.keychain.offset) ? Math.max(-40, Math.min(40, +d.keychain.offset)) : 0 };
   for (const w of ["body", "cap", "legend"]) {
     if (d.colors && hexes.includes(String(d.colors[w]).toUpperCase())) state.colors[w] = d.colors[w];
   }
@@ -218,6 +219,20 @@ $("#order-form").addEventListener("submit", async (ev) => {
   }
 });
 
+// keychain fine position: along its side, 0 = the middle
+function kcOffsetUI() {
+  const along = state.keychain.side === "left" || state.keychain.side === "right";
+  $("#kcoff-label").textContent = along ? "הזזה למעלה / למטה" : "הזזה ימינה / שמאלה";
+  $("#kcoff").value = $("#kcoff-n").value = state.keychain.offset || 0;
+}
+for (const id of ["#kcoff", "#kcoff-n"]) {
+  $(id).addEventListener(id === "#kcoff" ? "input" : "change", (e) => {
+    const v = Math.max(-40, Math.min(40, +e.target.value));
+    if (!Number.isFinite(v)) return;
+    state.keychain.offset = v; kcOffsetUI(); update();
+  });
+}
+
 // ------------------------------------------------------------------ init
 async function init() {
   cfg = await (await fetch("/api/config")).json();
@@ -272,7 +287,8 @@ async function init() {
     (v) => (v === "on" ? `🔑 עם מחזיק מפתחות${kcPrice}` : "בלי מחזיק"));
   $("#kc-opts").hidden = !state.keychain.enabled;
   optionGroup($("#kc-side"), ["top", "bottom", "right", "left"], state.keychain.side,
-    (v) => { state.keychain.side = v; update(); }, (v) => NAMES.sides[v]);
+    (v) => { state.keychain.side = v; state.keychain.offset = 0; kcOffsetUI(); update(); }, (v) => NAMES.sides[v]);
+  kcOffsetUI();
   optionGroup($("#kc-shape"), ["rounded", "round", "square"], state.keychain.shape,
     (v) => { state.keychain.shape = v; update(); }, (v) => NAMES.shapes[v]);
 
