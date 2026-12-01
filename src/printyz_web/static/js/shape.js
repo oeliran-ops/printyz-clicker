@@ -19,7 +19,7 @@ const STORE = "printyz.shape.design.v2";
 let cfg = null;
 const state = {
   shape: "heart", size: 43, content: "icon", icon: "heart", lines: ["שם"], font: null,
-  svg: "", svgName: "", svgSource: "", layerColors: [],
+  svg: "", svgName: "", svgSource: "", layerColors: [], colorCount: 0, detected: 0,
   scale_pct: 70, rotation: 0, offset_x: 0, offset_y: 0,
   colors: {}, keychain: { enabled: true, side: "top" }, kcOffset: 0, iconCat: null, bottomText: "",
 };
@@ -49,7 +49,9 @@ function restoreDesign(d) {                      // everything checked against t
   if (typeof d.svg === "string" && d.svg.length < 200000) {
     state.svg = d.svg; state.svgName = String(d.svgName || ""); state.svgSource = d.svgSource === "image" ? "image" : "svg";
   }
-  state.layerColors = Array.isArray(d.layerColors) ? d.layerColors.filter(okHex).slice(0, 3) : [];
+  state.layerColors = Array.isArray(d.layerColors) ? d.layerColors.filter(okHex).slice(0, 4) : [];
+  state.colorCount = Math.max(0, Math.min(4, Math.round(+d.colorCount) || 0));
+  state.detected = Math.max(0, Math.min(4, Math.round(+d.detected) || 0));
   for (const k of ["scale_pct", "rotation", "offset_x", "offset_y"]) if (Number.isFinite(+d[k])) state[k] = +d[k];
   for (const w of ["plate", "content", "body", "bottom"]) if (d.colors && okHex(d.colors[w])) state.colors[w] = d.colors[w];
   if (typeof d.bottomText === "string") state.bottomText = d.bottomText.slice(0, 40);
@@ -113,7 +115,7 @@ function contentKind() {
 function design() {
   return { shape: state.shape, size: state.size, content: contentKind(), with_text: state.content === "icon_text",
     icon: state.icon, text: state.lines.join("\n"), font: state.font,
-    svg: contentKind() === "svg" ? state.svg : "", layer_colors: state.layerColors,
+    svg: contentKind() === "svg" ? state.svg : "", layer_colors: state.layerColors, color_count: state.colorCount,
     svg_source: contentKind() === "svg" ? state.content : "",
     scale_pct: state.scale_pct, rotation: state.rotation, offset_x: state.offset_x, offset_y: state.offset_y,
     colors: state.colors, keychain: { ...state.keychain, offset: state.kcOffset }, show_switch: view.show_switch,
@@ -327,7 +329,45 @@ function renderLines() {
   }
 }
 
+// how many colours the drawing is printed in: its real colours by default, the customer may pick
+function renderColorCount() {
+  const show = contentKind() === "svg" && !!state.svg && state.content !== "icon" && state.content !== "icon_text";
+  $("#count-box").hidden = !show;
+  if (!show) return;
+  const isImage = state.svgSource === "image";
+  const real = Math.max(1, state.detected || state.layerColors.length || 1);
+  // an SVG has only its own colours; a picture can be split further, up to the shop's limit and stock
+  const top = isImage ? Math.max(real, Math.min(cfg.max_colours || 4, cfg.colors.length)) : real;
+  const current = Math.max(1, state.layerColors.length || 1);
+  const items = Array.from({ length: top }, (_, i) => i + 1);
+  optionGroup($("#color-count"), items, current, (n) => pickColorCount(n),
+    (n) => (n === 1 ? "צבע אחד" : `${n} צבעים`) + (n === real ? " (כמו בקובץ)" : ""));
+  $("#count-note").textContent = isImage
+    ? `בתמונה זוהו ${real === 1 ? "צבע אחד" : real + " צבעים"}. יותר צבעים = יותר פרטים, פחות צבעים = ציור פשוט יותר.`
+    : (real > 1 ? "אפשר לאחד צבעים: הצבעים הקטנים מצטרפים לצבע הקרוב אליהם." : "בקובץ יש צבע אחד.");
+}
+async function pickColorCount(n) {
+  state.colorCount = n;
+  if (state.svgSource === "image") {
+    if (!lastImage) { showMessages(["כדי לשנות את מספר הצבעים של תמונה, העלו אותה שוב במסך 'עיצוב'."], []); renderColorCount(); return; }
+    return traceImage();
+  }
+  $("#busy").classList.add("on");
+  try {
+    const r = await fetch("/api/shape/svg", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ svg: state.svg, color_count: n }) });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || "שגיאה");
+    state.layerColors = data.colors || [];
+    renderLayerColors(); update(true);
+  } catch (e) {
+    showMessages([`לא ניתן לשנות את מספר הצבעים: ${e.message || e}`], []);
+    $("#busy").classList.remove("on");
+  }
+}
+
 function renderLayerColors() {
+  renderColorCount();
   const multi = contentKind() === "svg" && state.layerColors.length > 1;
   $("#layer-box").hidden = !multi;
   $("#content-color-box").hidden = multi;
@@ -444,19 +484,24 @@ $("#order-form").addEventListener("submit", async (ev) => {
 let lastImage = null, inverted = false;
 async function traceImage() {
   const fd = new FormData();
-  fd.append("file", lastImage); fd.append("invert", inverted ? "1" : "");
+  fd.append("file", lastImage); fd.append("invert", inverted ? "1" : ""); fd.append("color_count", String(state.colorCount || ""));
   $("#busy").classList.add("on");
   try {
     const r = await fetch("/api/shape/image", { method: "POST", body: fd });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || "שגיאה");
     state.svg = data.svg; state.svgName = lastImage.name; state.svgSource = "image"; state.layerColors = data.colors || [];
+    state.detected = data.detected || 1;
     $("#img-preview").src = data.preview; $("#img-preview").hidden = false;
     $("#img-invert").hidden = false;
     renderContent(); $("#img-preview").hidden = false; $("#img-invert").hidden = false;
     renderLayerColors(); update(true);
-    if (state.layerColors.length > 1)
-      setTimeout(() => showMessages([], [`התמונה תודפס ב־${state.layerColors.length} צבעים. אפשר לשנות אותם במסך "צבעים".`]), 50);
+    const n = Math.max(1, state.layerColors.length);
+    const msg = state.colorCount && state.colorCount > n
+      ? `עם צבעי הפילמנט שבמלאי, התמונה יוצאת לכל היותר ב־${n === 1 ? "צבע אחד" : n + " צבעים"} (צבעים דומים מקבלים אותו פילמנט).`
+      : `התמונה תודפס ב־${n === 1 ? "צבע אחד" : n + " צבעים"}${state.colorCount ? "" : " – כמו שזוהו בתמונה"}. `
+        + `אפשר לבחור מספר צבעים אחר ולשנות אותם במסך "צבעים".`;
+    setTimeout(() => showMessages([], [msg]), 50);
   } catch (e) {
     showMessages([`התמונה לא התקבלה: ${e.message || e}`], []);
     $("#busy").classList.remove("on");
@@ -467,6 +512,7 @@ function takeImage(file) {
   if (!/^image\/(png|jpeg|webp)$/.test(file.type)) { showMessages(["אפשר להעלות תמונה מסוג PNG, JPG או WEBP."], []); return; }
   if (file.size > 6 * 1024 * 1024) { showMessages(["התמונה גדולה מדי (עד 6MB)."], []); return; }
   lastImage = file; inverted = false; $("#img-invert").setAttribute("aria-pressed", "false");
+  state.colorCount = 0;                                     // a new picture: its own colours first
   traceImage();
 }
 $("#img-file").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; takeImage(f); });
@@ -487,9 +533,12 @@ async function takeSvg(file) {
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || "שגיאה");
     state.svg = data.svg; state.svgName = file.name; state.svgSource = "svg"; state.layerColors = data.colors || [];
+    state.colorCount = 0; state.detected = data.detected || 1;
     renderContent(); renderLayerColors(); update(true);
-    if (state.layerColors.length > 1) notes.push(`הקובץ צבעוני: ${state.layerColors.length} צבעים. אפשר לשנות אותם במסך "צבעים".`);
+    const notes = [];
+    if (state.layerColors.length > 1) notes.push(`הקובץ צבעוני: ${state.layerColors.length} צבעים, כמו בקובץ. אפשר לבחור פחות צבעים ולשנות אותם במסך "צבעים".`);
     if (data.note) notes.push(data.note);
+    if (notes.length) setTimeout(() => showMessages([], notes), 50);
   } catch (err) {
     showMessages([`הקובץ לא התקבל: ${err.message || err}`], []);
     $("#busy").classList.remove("on");

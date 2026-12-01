@@ -302,16 +302,20 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                 "keychain": base["keychain"], "shapes": shapes, "shape_categories": SHAPE_CATEGORIES,
                 "icons": list(uniq.values()), "icon_categories": cats, "min_size": MIN_SIZE, "max_size": MAX_SIZE,
                 "bands": shape.bands(pricing()), "svg_upload": True,
-                "features": db.get("shape_features", {})}
+                "features": db.get("shape_features", {}),
+                "max_colours": shape.max_colours(db.get("shape_features", {}))}
 
     @app.post("/api/shape/image")
-    async def api_shape_image(request: Request, file: UploadFile = File(...), invert: str = Form("")):
-        """A customer's picture -> an SVG drawing in up to 3 of its colours (background removed), shown
-        before use."""
+    async def api_shape_image(request: Request, file: UploadFile = File(...), invert: str = Form(""),
+                              color_count: str = Form("")):
+        """A customer's picture -> an SVG drawing in its own colours (as many as it really has, up to the
+        shop's limit; or the number the customer picked), background removed, shown before use."""
         data = await file.read(shape.MAX_IMAGE_BYTES + 1)
         stock = [(c.name, c.hex) for c in policy().stock_colors()]
+        limit = shape.max_colours(db.get("shape_features", {}))
+        want = shape.wanted_colours({"color_count": color_count}, limit)
         try:
-            return await in_pool(shape.image_to_svg, data, invert == "1", stock)
+            return await in_pool(shape.image_to_svg, data, invert == "1", stock, limit, want)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
 
@@ -321,7 +325,9 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         body = await request.json()
         stock = [(c.name, c.hex) for c in policy().stock_colors()]
         try:
-            return await in_pool(shape.check_svg_upload, str(body.get("svg", "")), stock)
+            limit = shape.max_colours(db.get("shape_features", {}))
+            return await in_pool(shape.check_svg_upload, str(body.get("svg", "")), stock, limit,
+                                 shape.wanted_colours(body, limit))
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
 
@@ -720,7 +726,8 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                            ("phone", "whatsapp", "email", "instagram", "facebook", "about",
                             "legal_name", "business_id", "city", "delivery", "production_days")})
         db.put("payment", {k: form.get(f"pay_{k}", "").strip()[:300] for k in ("bit_phone", "bit_link", "note")})
-        db.put("shape_features", {"bottom_text": "feat_bottom_text" in form})
+        db.put("shape_features", {"bottom_text": "feat_bottom_text" in form,
+                                  "max_colours": 3 if form.get("feat_max_colours") == "3" else 4})
         return RedirectResponse("/admin/settings?saved=1", 303)
 
     # ---- icon library (shape clicker) --------------------------------------------------------

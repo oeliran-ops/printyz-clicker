@@ -211,7 +211,20 @@ def clean_svg(text: str) -> str:
     return out
 
 
-MAX_SVG_COLOURS = 4
+MAX_SVG_COLOURS = 4        # the most a design can have; the shop chooses 3 or 4 (developer option)
+
+
+def max_colours(features: dict | None) -> int:
+    """The shop's limit for colours in a logo / picture: 3 or 4 (developer option, default 4)."""
+    return 3 if (features or {}).get("max_colours") == 3 else MAX_SVG_COLOURS
+
+
+def wanted_colours(data: dict, limit: int) -> int:
+    """The number of colours the customer picked (0 = as many as the drawing really has)."""
+    try:
+        return max(0, min(limit, int(data.get("color_count") or 0)))
+    except (TypeError, ValueError):
+        return 0
 _NAMED = {"black": "#000000", "white": "#ffffff", "red": "#ff0000", "green": "#008000", "blue": "#0000ff",
           "yellow": "#ffff00", "orange": "#ffa500", "purple": "#800080", "pink": "#ffc0cb", "gray": "#808080",
           "grey": "#808080", "brown": "#a52a2a", "navy": "#000080", "gold": "#ffd700", "silver": "#c0c0c0"}
@@ -306,7 +319,7 @@ def _scale_of(el) -> float:
         return 1.0
 
 
-def svg_color_layers(svg: str, stock: list[tuple[str, str]]) -> list[tuple[str, str]]:
+def svg_color_layers(svg: str, stock: list[tuple[str, str]], limit: int = MAX_SVG_COLOURS) -> list[tuple[str, str]]:
     """Split a (clean) SVG by fill colour: [(stock hex, layer SVG)] in paint order. Colours covering
     less than MINOR_COLOUR_SHARE of the drawing (edge fringes of a traced logo) join the nearest real
     colour first, so a two-colour logo stays two colours. Every colour becomes the nearest filament in
@@ -368,7 +381,7 @@ def svg_color_layers(svg: str, stock: list[tuple[str, str]]) -> list[tuple[str, 
             order.append(h)
     if len(order) == 1:
         return [(order[0], svg)]
-    keep = sorted(order, key=lambda h: -area[h])[:MAX_SVG_COLOURS]
+    keep = sorted(order, key=lambda h: -area[h])[:max(1, limit)]
     mapped = [h if h in keep else nearest(_rgb(h), keep) for h in mapped]
     order = [h for h in order if h in keep]
     layers = []
@@ -447,7 +460,9 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
             errors.append(str(e))
     if svg:
         try:
-            layers = svg_color_layers(svg, [(c.name, c.hex) for c in policy.stock_colors()])
+            limit = max_colours(data.get("_features"))
+            want = wanted_colours(data, limit)
+            layers = svg_color_layers(svg, [(c.name, c.hex) for c in policy.stock_colors()], want or limit)
         except Exception:  # noqa: BLE001 - unparsable: the importer reports it
             layers = [("", svg)]
         if len(layers) > 1:
@@ -716,9 +731,12 @@ IMAGE_COLOUR_GAP = 70.0    # RGB distance under which two picture colours are on
 IMAGE_MIN_SHARE = 0.03     # a picture colour covering less of the drawing joins the nearest colour
 
 
-def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS):
-    """The picture's main colours (at most k) by k-means over the drawing's pixels: (centres, labels)
-    with labels -1 outside the drawing. Close colours are merged, rare ones join the nearest."""
+def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False):
+    """The picture's colours by k-means over the drawing's pixels: (centres, labels), labels -1 outside
+    the drawing. Without `exact` (the default: as many colours as the picture really has, at most k)
+    close colours are merged, rare ones join the nearest, and so do edge fringes - the in-between
+    shades that anti-aliasing paints along the border of two colours (thin, and between two others).
+    With `exact` the customer asked for k colours: only empty ones are dropped."""
     import numpy as np
 
     px = rgb[mask].astype(float)
@@ -732,9 +750,44 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS):
     for _ in range(15):
         lab = np.argmin(((sample[:, None, :] - c[None]) ** 2).sum(2), axis=1)
         c = np.array([sample[lab == i].mean(0) if (lab == i).any() else c[i] for i in range(len(c))])
-    while True:                                             # merge close colours, drop rare ones
+
+    def assign(c):
         lab = np.argmin(((px[:, None, :] - c[None]) ** 2).sum(2), axis=1)
+        labels = np.full(mask.shape, -1, dtype=np.int16)
+        labels[mask] = lab
+        return lab, labels
+
+    def thickness(labels, i):
+        """Mean width of colour i in pixels (area / border length): fringes are 1-2 px wide."""
+        m = labels == i
+        inner = m.copy()
+        inner[1:, :] &= m[:-1, :]
+        inner[:-1, :] &= m[1:, :]
+        inner[:, 1:] &= m[:, :-1]
+        inner[:, :-1] &= m[:, 1:]
+        border = (m & ~inner).sum()
+        return m.sum() / max(border, 1)
+
+    def between(i):
+        """Colour i lies on the way from one other colour to another (an anti-aliasing blend)."""
+        for a in range(len(c)):
+            for b in range(a + 1, len(c)):
+                if i in (a, b):
+                    continue
+                ab = c[b] - c[a]
+                t = np.clip(np.dot(c[i] - c[a], ab) / max(np.dot(ab, ab), 1e-9), 0, 1)
+                if 0.1 < t < 0.9 and np.linalg.norm(c[a] + t * ab - c[i]) < 45:
+                    return True
+        return False
+
+    while True:
+        lab, labels = assign(c)
         share = np.bincount(lab, minlength=len(c)) / len(px)
+        if exact:
+            if len(c) > 1 and share.min() == 0:
+                c = np.delete(c, int(np.argmin(share)), axis=0)
+                continue
+            break
         pairs = [(np.linalg.norm(c[a] - c[b]), a, b) for a in range(len(c)) for b in range(a + 1, len(c))]
         close = min(pairs) if pairs else None
         if close and close[0] < IMAGE_COLOUR_GAP:
@@ -745,13 +798,16 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS):
         if len(c) > 1 and share.min() < IMAGE_MIN_SHARE:
             c = np.delete(c, int(np.argmin(share)), axis=0)
             continue
+        fringe = [i for i in range(len(c)) if len(c) > 2 and thickness(labels, i) < 2.5 and between(i)]
+        if fringe:
+            c = np.delete(c, fringe[0], axis=0)
+            continue
         break
-    labels = np.full(mask.shape, -1, dtype=np.int16)
-    labels[mask] = lab
     return c, labels
 
 
-def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]] | None = None) -> dict:
+def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]] | None = None,
+                 limit: int = MAX_SVG_COLOURS, want: int = 0) -> dict:
     """A customer's picture (PNG / JPG / WEBP) -> an SVG drawing for the inlay, in up to MAX_SVG_COLOURS
     of the picture's own colours (so the details inside the figure - eyes, lines, patches of colour -
     are kept, not just its silhouette).
@@ -790,7 +846,14 @@ def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]]
         mask = ~mask
     if mask.mean() < 0.005:
         raise ValueError("לא נמצא ציור בתמונה. נסו תמונה עם רקע אחיד או שקוף, או לחצו על 'הפוך צבעים'.")
-    centres, labels = _picture_colours(rgb, mask)
+    limit = max(1, min(MAX_SVG_COLOURS, limit))
+    auto = _picture_colours(rgb, mask, limit)[0]
+    pal = [h for _, h in (stock or []) if _rgb(h)]
+    # the real number of colours, as printed: picture colours that become the same filament are one
+    detected = len({min(pal, key=lambda h: sum((a - b) ** 2 for a, b in zip(c, _rgb(h)))) for c in auto}) \
+        if pal else len(auto)
+    centres, labels = _picture_colours(rgb, mask, min(want, limit), exact=True) if want else \
+        _picture_colours(rgb, mask, limit)
     # tidy the colour map: a 3x3 majority filter removes single stray pixels on colour edges
     lab_img = Image.fromarray((labels + 1).astype(np.uint8)).filter(ImageFilter.ModeFilter(3))
     labels = np.asarray(lab_img).astype(np.int16) - 1
@@ -812,7 +875,7 @@ def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]]
     h, w = mask.shape
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">{"".join(paths)}</svg>'
     check_drawing(svg)
-    layers = svg_color_layers(svg, stock) if stock else [("", svg)]
+    layers = svg_color_layers(svg, stock, limit) if stock else [("", svg)]
     colours = [c for c, _ in layers] if len(layers) > 1 else []
     # preview: the figure in the filament colours it will be printed in, on white
     out = np.full((h, w, 3), 255, dtype=np.uint8)
@@ -827,7 +890,7 @@ def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]]
     buf = io.BytesIO()
     Image.fromarray(out).save(buf, "PNG")
     return {"svg": svg, "preview": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(),
-            "colors": colours}
+            "colors": colours, "detected": detected}
 
 
 CHECK_SIZE = 30.0          # mm: the drawing is checked at a typical printed size
@@ -870,8 +933,9 @@ def check_drawing(svg: str) -> dict:
     return {"pieces": len(faces), "thinnest": round(thin, 2)}
 
 
-def check_svg_upload(svg: str, stock: list[tuple[str, str]]) -> dict:
-    """An uploaded SVG: clean, printable, and its colours mapped to filaments (max MAX_SVG_COLOURS)."""
+def check_svg_upload(svg: str, stock: list[tuple[str, str]], limit: int = MAX_SVG_COLOURS, want: int = 0) -> dict:
+    """An uploaded SVG: clean, printable, and its colours mapped to filaments. `detected` is how many
+    real colours it has (at most `limit`); `colors` are the layers for `want` colours (0 = detected)."""
     svg = clean_svg(svg)
     note = ""
     if svg.startswith("<!-- had-picture -->"):
@@ -879,5 +943,7 @@ def check_svg_upload(svg: str, stock: list[tuple[str, str]]) -> dict:
         note = ("בקובץ יש גם תמונה רגילה (לא ציור וקטורי) – היא לא תודפס. "
                 "אם רוצים גם אותה, העלו אותה בנפרד ב'תמונה'.")
     check_drawing(svg)
-    layers = svg_color_layers(svg, stock)
-    return {"svg": svg, "colors": [h for h, _ in layers] if len(layers) > 1 else [], "note": note}
+    detected = len(svg_color_layers(svg, stock, limit))
+    layers = svg_color_layers(svg, stock, min(want, detected) if want else detected)
+    return {"svg": svg, "colors": [h for h, _ in layers] if len(layers) > 1 else [], "note": note,
+            "detected": detected}

@@ -646,6 +646,61 @@ def test_bottom_text_is_a_developer_option(client):
         client.app.state.db.put("shape_features", {})
 
 
+def test_max_colours_is_a_developer_option_and_the_customer_picks_the_count(client):
+    csrf, _ = login(client)
+    page = client.get("/admin/settings").text
+    assert 'name="feat_max_colours"' in page
+    form = {"csrf": csrf, "price_per_key": "5.5", "max_keys": "10", "keychain": "on", "symbols_allowed": "on",
+            "feat_max_colours": "3"}
+    names = re.findall(r'name="color_name" value="([^"]*)"', page)
+    hexes = re.findall(r'name="color_hex" value="([^"]*)"', page)
+    data = form | {"color_name": names, "color_hex": hexes, "color_stock": [str(i) for i in range(len(names))]}
+    assert client.post("/admin/settings", data=data, follow_redirects=False).status_code == 303
+    try:
+        assert client.get("/api/shape/config").json()["max_colours"] == 3
+        two = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#FFD400"/>'
+               '<circle cx="50" cy="50" r="25" fill="#2B2B2B"/></svg>')
+        r = client.post("/api/shape/svg", json={"svg": two}).json()
+        assert r["detected"] == 2 and len(r["colors"]) == 2                   # its real colours, no more
+        one = client.post("/api/shape/svg", json={"svg": two, "color_count": 1}).json()
+        assert one["colors"] == []                                             # the customer chose one colour
+        p = client.post("/api/shape/preview", json=SHAPE | {"content": "svg", "svg": two, "color_count": 1}).json()
+        assert p["errors"] == [] and len([x for x in p["parts"] if x["role"] == "legend"]) == 1
+    finally:
+        client.app.state.db.put("shape_features", {})
+
+
+def test_picture_colours_are_its_real_colours():
+    """A picture is split into the colours it really has: anti-aliased edges never add a colour."""
+    import io
+
+    from PIL import Image, ImageDraw
+
+    from printyz_web.shape import image_to_svg
+
+    stock = [("w", "#F2F2F2"), ("k", "#2B2B2B"), ("y", "#FFD400"), ("r", "#D32F2F"), ("b", "#1565C0")]
+
+    def picture(n):
+        im = Image.new("RGB", (1600, 1600), "white")
+        d = ImageDraw.Draw(im)
+        d.ellipse((200, 200, 1400, 1400), fill=(250, 205, 40), outline=(20, 20, 20), width=36)
+        d.ellipse((500, 560, 690, 800), fill=(20, 20, 20))
+        if n >= 3:
+            d.chord((480, 800, 1120, 1230), 0, 180, fill=(200, 30, 40))
+        if n >= 4:
+            d.ellipse((700, 320, 900, 500), fill=(30, 90, 200))
+        buf = io.BytesIO()
+        im.resize((600, 600), Image.LANCZOS).save(buf, "JPEG", quality=80)
+        return buf.getvalue()
+
+    for n in (2, 3, 4):
+        r = image_to_svg(picture(n), False, stock, 4)
+        assert r["detected"] == n and len(r["colors"]) == n, (n, r["colors"])
+    assert len(image_to_svg(picture(4), False, stock, 3)["colors"]) == 3       # the shop's limit
+    assert len(image_to_svg(picture(4), False, stock, 4, want=2)["colors"]) == 2   # the customer's choice
+    assert len(image_to_svg(picture(2), False, stock, 4, want=4)["colors"]) <= 4
+
+
 def test_owner_can_stop_mails_to_a_broken_address(client):
     csrf, _ = login(client)
     r = client.post("/api/orders", json={"design": DESIGN, "customer": new_customer() | {"email": "broken@example.com"}})

@@ -102,6 +102,13 @@
   <label class="check"><input type="checkbox" name="feat_bottom_text" {% if features.get('bottom_text') %}checked{% endif %}>
     כיתוב בתחתית הבסיס – הלקוח יכול להוסיף שם או הקדשה מתחת לקליקר (משובץ בצבע נפרד, מודפס ראשון על המגש)</label>
   <p class="muted small">כבוי = הלקוחות לא רואים את האפשרות. מומלץ להדפיס דוגמה לפני שמפעילים.</p>
+  <label>מספר הצבעים המרבי בלוגו / תמונה
+    <select name="feat_max_colours">
+      <option value="4" {% if features.get('max_colours', 4) != 3 %}selected{% endif %}>עד 4 צבעים</option>
+      <option value="3" {% if features.get('max_colours') == 3 %}selected{% endif %}>עד 3 צבעים</option>
+    </select></label>
+  <p class="muted small">הלקוח מקבל כברירת מחדל את מספר הצבעים האמיתי של הקובץ (לא יותר), ויכול לבחור בעצמו פחות או יותר – עד המספר הזה.
+    שימו לב: עם הכפתור והבסיס, 4 צבעים בציור = עד 6 פילמנטים (AMS lite מחזיק 4).</p>
 </fieldset>
 
 <fieldset><legend>תשלום בביט</legend>
