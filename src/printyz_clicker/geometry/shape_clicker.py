@@ -22,7 +22,7 @@ from build123d import (
     Align, Box, Circle, Ellipse, Pos, Rectangle, RectangleRounded, RegularPolygon, Rot, Sketch, Text, extrude,
 )
 
-from ..config.mechanical import KEYCAP_STYLES, SHAPE_CLICKER, min_keycap_height
+from ..config.mechanical import KEYCAP_STYLES, SHAPE_CLICKER
 from ..model.project import Project
 from .lettering import merged_outline, min_detail_mm, safe_offset
 from .symbols import _poly, _star_pts, heart, symbol_sketch
@@ -215,7 +215,11 @@ def _norm(sk: Sketch, ref: Sketch) -> Sketch:
 
 
 def svg_layer_sketches(spec: ShapeSpec) -> tuple[list[Sketch], list[str]]:
-    """The colour layers, normalised together; each layer minus the layers painted over it."""
+    """The colour layers, normalised together; each layer minus the layers painted over it. Cached."""
+    return _cached(("layers",) + _content_key(spec), lambda: _svg_layer_sketches(spec))
+
+
+def _svg_layer_sketches(spec: ShapeSpec) -> tuple[list[Sketch], list[str]]:
     from .symbols import svg_sketch
 
     raw, warnings = [], []
@@ -278,45 +282,81 @@ def _content_sketch(spec: ShapeSpec) -> tuple[Sketch | None, list[str]]:
 
 
 PLACED_FIT = [0.0]       # design size (%) actually used by the last place_content (after fitting)
-MIN_PRINT_LINE = 0.45    # mm: thinner lines of a picture / logo are thickened to this (one 0.4 mm nozzle
-                         # line: the printer prints such logos as they are)
+MIN_PRINT_LINE = 0.50    # mm: lines of a picture / logo thinner than this are thickened to it (only those
+                         # lines: everything else is printed exactly as drawn)
 MIN_PRINT_AREA = 0.5     # mm²: smaller specks are left out
 
 
-def _printable_drawing(sk: Sketch) -> tuple[Sketch, list[str]]:
-    """A placed picture / logo made printable: specks under MIN_PRINT_AREA left out, lines thinner than
-    MIN_PRINT_LINE thickened (grown evenly, holes kept)."""
+def _sketch_xs(sk: Sketch):
+    """A content sketch (holes included) as a Clipper cross-section: placing, fitting and clipping a
+    picture with hundreds of holes takes milliseconds there instead of seconds of CAD booleans."""
+    import manifold3d as m
+
+    bb = sk.bounding_box()
+    step = max(bb.size.X, bb.size.Y, 1e-3) / 1500
+    loops = []
+    for f in sk.faces():
+        for w in [f.outer_wire(), *f.inner_wires()]:
+            loops.append(_wire_points(w, step).tolist())
+    return m.CrossSection(loops, m.FillRule.EvenOdd)
+
+
+def _xs_detail(xs) -> float:
+    """min_detail_mm for a cross-section: 2*area/perimeter of its smallest-detail piece."""
+    import math
+
+    vals = []
+    for piece in xs.decompose():
+        per = 0.0
+        for poly in piece.to_polygons():
+            n = len(poly)
+            per += sum(math.dist(poly[k], poly[(k + 1) % n]) for k in range(n))
+        if per > 0:
+            vals.append(2 * piece.area() / per)
+    return min(vals) if vals else 0.0
+
+
+def _printable_drawing(xs) -> tuple:
+    """A placed picture / logo (cross-section) made printable: specks under MIN_PRINT_AREA left out;
+    only the lines thinner than MIN_PRINT_LINE are thickened (to about MIN_PRINT_LINE), the rest stays
+    exactly as drawn."""
     import manifold3d as m
 
     notes = []
-    faces = [f for f in sk.faces() if f.area >= MIN_PRINT_AREA]
-    if len(faces) < len(sk.faces()):
-        notes.append(f"{len(sk.faces()) - len(faces)} נקודות זעירות בציור הושמטו. / tiny specks left out.")
-    if not faces:
-        return sk, notes
-    sk = Sketch(faces)
-    detail = min_detail_mm(sk)
+    pieces = xs.decompose()
+    keep = [x for x in pieces if x.area() >= MIN_PRINT_AREA]
+    if len(keep) < len(pieces):
+        notes.append(f"{len(pieces) - len(keep)} נקודות זעירות בציור הושמטו. / tiny specks left out.")
+    if not keep:
+        return xs, notes
+    xs = m.CrossSection.compose(keep)
+    detail = _xs_detail(xs)
     if detail < MIN_PRINT_LINE:
-        loops = []
-        for f in faces:
-            for w in [f.outer_wire(), *f.inner_wires()]:
-                loops.append(_wire_points(w, 0.1).tolist())
-        grown = m.CrossSection(loops, m.FillRule.EvenOdd).offset((MIN_PRINT_LINE - detail) / 2, m.JoinType.Round,
-                                                                 circular_segments=24).simplify(0.02)
-        thick = _from_xs(grown)
-        if thick is not None:
-            sk = thick
-            notes.append("קווים דקים בציור עובו אוטומטית כדי שיודפסו. / thin lines thickened.")
-    return sk, notes
+        r = MIN_PRINT_LINE / 2
+        jt = m.JoinType.Round
+        # the thin parts: what an opening with a MIN_PRINT_LINE wide pen loses
+        opened = xs.offset(-r, jt, circular_segments=24).offset(r, jt, circular_segments=24)
+        thin = xs - opened
+        grow = max(0.02, (MIN_PRINT_LINE - detail) / 2)
+        xs = (xs + thin.offset(grow, jt, circular_segments=24)).simplify(0.01)
+        notes.append(f"קווים דקים מ־{MIN_PRINT_LINE:.1f} מ\"מ בציור עובו ל־{MIN_PRINT_LINE:.1f} מ\"מ כדי שיודפסו; "
+                     "כל השאר נשאר כמו בקובץ. / thin lines thickened to 0.5 mm.")
+    return xs, notes
 
 
 def place_content(spec: ShapeSpec, outline: Sketch, layers: list | None = None):
     """Scale, rotate and move the content, then keep it inside the button (with EDGE_MARGIN) - it never
     reaches past the edge. With `layers` (normalised like the content) the same placement is applied to
-    each and the result is (list of layer sketches, warnings)."""
+    each and the result is (list of layer sketches, warnings). Placement and clipping run on Clipper
+    cross-sections; the result becomes a sketch once, at the end."""
+    import manifold3d as m
+
     base, warnings = content_sketch(spec)
     if base is None:
         return None, warnings
+    warnings = list(warnings)
+    ckey = _content_key(spec)
+    base_xs = _cached(("content_xs",) + ckey, lambda: _sketch_xs(base))
     bb = base.bounding_box()
     obb = outline.bounding_box()
     # text is fitted to a wide box, icons to a square one
@@ -337,52 +377,75 @@ def place_content(spec: ShapeSpec, outline: Sketch, layers: list | None = None):
     ox, oy = max(-lim, min(lim, spec.offset_x)), max(-lim, min(lim, spec.offset_y))
     if spec.shape == "outline":
         ox = oy = 0.0                                           # the button follows the content
+    bc = bb.center()
 
-    def place(x: Sketch) -> Sketch:
-        x = Pos(-bc.X * s, -bc.Y * s) * Sketch(x.scale(s).faces())
-        x = Pos(ox, oy) * (Rot(0, 0, rot) * x)
-        return x if isinstance(x, Sketch) else Sketch(x.faces())
+    def place(x, k):
+        return x.scale((k, k)).translate((-bc.X * k, -bc.Y * k)).rotate(rot).translate((ox, oy))
 
-    bc = base.bounding_box().center()
-    inside = inset(outline, EDGE_MARGIN)
-    if inside is None:
+    outer = _to_xs(outline)
+    if outer is None:
+        return None, warnings + ["הצורה קטנה מדי לתוכן. / shape too small for content."]
+    inside = outer.offset(-EDGE_MARGIN, m.JoinType.Round, circular_segments=40)
+    if inside.is_empty():
         return None, warnings + ["הצורה קטנה מדי לתוכן. / shape too small for content."]
     # a logo / picture with thin details is printed as big as the shape allows, so they stay printable
     if spec.content == "svg" and spec.shape != "outline":
-        detail = min_detail_mm(Sketch(base.scale(s).faces()))
+        detail = _cached(("content_detail",) + ckey, lambda: _xs_detail(base_xs)) * s
         if detail < MIN_PRINT_LINE:
             s = s * MAX_SCALE_PCT / (min(max(spec.scale_pct, 20.0), MAX_SCALE_PCT))
             warnings.append("הלוגו הוגדל לגודל המקסימלי שנכנס בצורה, כדי שהקווים הדקים יודפסו. / logo enlarged.")
     # the design never reaches past the shape: too big -> the largest size that fits (the page is told)
     s_req = s
-    for _ in range(16):
-        sk = place(base)
-        a0 = sum(f.area for f in sk.faces())
-        a1 = sum(f.area for f in (sk & inside).faces()) if sk.faces() else 0.0
-        if a0 <= 0 or a1 >= a0 * 0.995 or s < s_req * 0.25:
+    for _ in range(40):
+        xs = place(base_xs, s)
+        a0 = xs.area()
+        if a0 <= 0 or (xs ^ inside).area() >= a0 * 0.995 or s < s_req * 0.25:
             break
-        s *= 0.94
+        s *= 0.97
     PLACED_FIT[0] = round(min(max(spec.scale_pct, 20.0), MAX_SCALE_PCT) * s / s_req, 1)
-    sk = place(base)
-    if layers is not None:
-        out = []
-        for lay in layers:
-            out.append(Sketch((place(lay) & inside).faces()) if lay.faces() else Sketch())
-        return out, warnings
+    xs = place(base_xs, s)
     if spec.content == "svg":                     # pictures / logos: printable as they come
-        sk, fixes = _printable_drawing(sk)
+        xs, fixes = _printable_drawing(xs)
         warnings += fixes
-    area0 = sum(f.area for f in sk.faces())
-    clipped = Sketch((sk & inside).faces()) if sk.faces() else sk
-    area1 = sum(f.area for f in clipped.faces())
+    area0 = xs.area()
+    clipped = (xs ^ inside).simplify(0.005)
+    area1 = clipped.area()
     if area1 < 0.5:
         return None, warnings + ["העיצוב יצא מחוץ לצורה. / content is outside the shape."]
     if area1 < area0 * 0.99:                                   # only when moved off the shape
         warnings.append("חלק מהעיצוב יוצא מהצורה — הזיזו אותו חזרה למרכז. / part of the content is off the shape.")
-    detail = min_detail_mm(clipped)
+    detail = _xs_detail(clipped)
     if detail < 0.8 and spec.content != "svg":                 # pictures were already thickened
         warnings.append(f"פרט דק ({detail:.2f} מ\"מ) — ייתכן שלא יודפס היטב; הגדילו את התוכן. / thin detail {detail:.2f} mm.")
-    return clipped, warnings
+    if layers is not None:
+        return _split_layers(layers, ckey, lambda x: place(x, s), clipped), warnings
+    sk = _from_xs(clipped)
+    if sk is None:
+        return None, warnings + ["העיצוב יצא מחוץ לצורה. / content is outside the shape."]
+    return sk, warnings
+
+
+def _split_layers(layers: list, ckey: tuple, place, content) -> list:
+    """The colour layers placed like the content and cut to it, so together they fill exactly the
+    pocket: what the content gained (thickened lines) goes to the layer it touches most."""
+    import manifold3d as m
+
+    xs = []
+    for i, lay in enumerate(layers):
+        lx = _cached(("layer_xs", i) + ckey, lambda: _sketch_xs(lay)) if lay.faces() else None
+        xs.append((place(lx) ^ content) if lx is not None else m.CrossSection())
+    covered = m.CrossSection.batch_boolean(xs, m.OpType.Add) if xs else m.CrossSection()
+    for piece in (content - covered).decompose():
+        if piece.area() < 1e-4:
+            continue
+        near = piece.offset(0.15, m.JoinType.Round, circular_segments=12)
+        best = max(range(len(xs)), key=lambda k: (near ^ xs[k]).area())
+        xs[best] = xs[best] + piece
+    out = []
+    for x in xs:
+        sk = _from_xs(x.simplify(0.005)) if not x.is_empty() else None
+        out.append(sk if sk is not None else Sketch())
+    return out
 
 
 OUTLINE_BORDER = 2.0     # button border around the content for the custom (outline) shape (mm)
@@ -496,20 +559,41 @@ def _grow_outline(sk: Sketch, border: float, foot: float, closing: float) -> Ske
 
 
 def _from_xs(xs) -> Sketch | None:
-    out = Sketch()
-    holes = []
-    for poly in xs.to_polygons():
-        pts = [(float(x), float(y)) for x, y in poly]
-        if len(pts) < 3:
+    """A Clipper cross-section as a sketch. Each connected piece becomes one face built directly with its
+    holes (no boolean per hole: logos traced from pictures have hundreds of them)."""
+    from build123d import Wire
+
+    faces = []
+    for piece in xs.decompose():
+        outer, inner = None, []
+        for poly in piece.to_polygons():
+            pts = [(float(x), float(y), 0.0) for x, y in poly]
+            if len(pts) < 3:
+                continue
+            area = 0.5 * sum(x0 * y1 - x1 * y0 for (x0, y0, _), (x1, y1, _) in zip(pts, pts[1:] + pts[:1]))
+            w = Wire.make_polygon(pts, close=True)
+            if area > 0 and (outer is None or area > outer[0]):
+                if outer is not None:
+                    inner.append(outer[1])
+                outer = (area, w)
+            elif area > 0:
+                inner.append(w)
+            else:
+                inner.append(w)
+        if outer is None:
             continue
-        area = 0.5 * sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1]))
-        if area > 0:
-            out += _poly(*pts)
+        try:
+            f = Face(outer[1], inner)
+        except Exception:  # noqa: BLE001 - fall back to booleans for an odd piece
+            f = None
+        if f is None or not f.is_valid:
+            sk = _poly(*[(v.X, v.Y) for v in outer[1].vertices()])
+            for w in inner:
+                sk -= _poly(*[(v.X, v.Y) for v in w.vertices()])
+            faces += sk.faces()
         else:
-            holes.append(pts)
-    for h in holes:
-        out -= _poly(*h)
-    return Sketch(out.faces()) if out.faces() else None
+            faces.append(f if f.normal_at().Z > 0 else -f)
+    return Sketch(faces) if faces else None
 
 
 def effective_size(spec: ShapeSpec) -> float:
@@ -555,13 +639,11 @@ def plate_outline(spec: ShapeSpec) -> tuple[Sketch, list[str]]:
     return shape_outline(spec.shape, size), warn
 
 
-def shape_cap(spec: ShapeSpec, style=None, outline: Sketch | None = None, keycap=None,
-              skirt_z: float | None = None, keepout_z: float | None = None):
-    """(button solid, inlay solid or None, warnings) in the keycap-local frame (z=0 = the keycap core's
-    skirt bottom). `outline` is the BASE outline; the button is that shape minus the cup wall and gap.
-    `keycap` is the regular blank keycap (local frame) used as the core. `skirt_z` is where the shell's
-    walls end (local z, below 0 = deeper into the cup); over the switch body they stop at `keepout_z`
-    so the button never touches the body when pressed."""
+def shape_cap(spec: ShapeSpec, style=None, outline: Sketch | None = None, keycap=None):
+    """(button solid, inlay solid or None, warnings) in the keycap-local frame (z=0 = the button's rim,
+    level with the end of the stem; the top at style.height). `outline` is the BASE outline; the button
+    is that shape minus the base wall and gap. `keycap` is the regular blank keycap (local frame) used
+    as the core: stem, cross socket and room for the switch."""
     style = style or KEYCAP_STYLES["standard"]
     if outline is None:
         outline, pre_warn = plate_outline(spec)
@@ -580,12 +662,7 @@ def shape_cap(spec: ShapeSpec, style=None, outline: Sketch | None = None, keycap
 
         keycap = keycap_body(style)
     h = style.height
-    z_low = 0.0 if skirt_z is None else min(0.0, skirt_z)
-    button = Pos(0, 0, z_low) * extrude(btn, h - z_low)
-    button = button - Pos(0, 0, z_low - 1) * extrude(inner, h - top_t - z_low + 1)
-    if keepout_z is not None and keepout_z > z_low:
-        foot = Sketch() + RectangleRounded(BODY_FOOTPRINT, BODY_FOOTPRINT, 3.0)
-        button = button - Pos(0, 0, z_low - 1) * extrude(foot, keepout_z - z_low + 1)
+    button = extrude(btn, h) - Pos(0, 0, -1) * extrude(inner, h - top_t + 1)
     # the keycap core with straight outer walls: no thin wedge of air between its tapered wall and the
     # shell (the inside of the core - switch clearance, stem socket - comes back with the keycap itself)
     bw = style.bottom_width
@@ -653,9 +730,8 @@ def shape_project(spec: ShapeSpec) -> Project:
     p.keychain.side = spec.keychain_side if spec.keychain_side in ("top", "bottom", "left", "right") else "top"
     p.colors.body, p.colors.cap, p.colors.legend = spec.body_color, spec.plate_color, spec.content_color
     p.keycap_style = "standard"
-    st = KEYCAP_STYLES["standard"]
-    # as low as the stem allows, plus room for the thicker button top above the socket
-    p.keycap_height = min_keycap_height(st) + st.stem_offset + max(0.0, SHAPE_CLICKER.top - st.top_thickness)
+    p.mechanical = SHAPE_CLICKER.mechanics()       # base 17.7 mm, switch plate at the 9.44 mm inner floor
+    p.keycap_height = SHAPE_CLICKER.cap_height      # the whole button; the stem reaches its rim
     return p
 
 
@@ -699,7 +775,7 @@ def shaped_base(spec: ShapeSpec, outline: Sketch, body, body_spec, cx: float, cy
 
     bb = body.bounding_box()
     z0 = bb.min.Z
-    floor = z0 + body_spec.plate_top_z
+    floor = z0 + body_spec.plate_top_z               # the flat inner floor = the switch plate top
     cup_in = inset(outline, SHAPE_CLICKER.wall)
     if cup_in is None:
         raise ValueError("הצורה קטנה מדי. / shape too small.")
@@ -709,8 +785,9 @@ def shaped_base(spec: ShapeSpec, outline: Sketch, body, body_spec, cx: float, cy
     inner = Pos(bb.center().X, bb.center().Y, z0 - 0.5) * Box(
         bb.size.X - 2 * body_spec.outer_wall, bb.size.Y - 2 * body_spec.outer_wall, floor - z0 + 0.5,
         align=(Align.CENTER, Align.CENTER, Align.MIN))
-    # a real cup: thin floor everywhere, the switch on the regular body standing in the middle
-    cup = Pos(cx, cy, z0 + body_spec.floor) * extrude(cup_in, top - z0 - body_spec.floor + 1.0)
+    # one flat inner floor everywhere (SHAPE_CLICKER.inner_floor); the switch pocket of the regular body
+    # (plate hole, clip notches, room for the pins) is sunk into it
+    cup = Pos(cx, cy, floor) * extrude(cup_in, top - floor + 1.0)
     base = (Pos(cx, cy, z0) * extrude(outline, top - z0) - cup - inner) + lower_body
     if spec.keychain:
         k = KeychainSpec()
@@ -721,7 +798,9 @@ def shaped_base(spec: ShapeSpec, outline: Sketch, body, body_spec, cx: float, cy
         tab -= Pos(0, reach + k.length - k.hole_diameter / 2 - 2.0) * Circle(k.hole_diameter / 2)
         tab = Rot(0, 0, -a) * tab
         tab_solid = Pos(cx, cy, z0) * extrude(Sketch(tab.faces()), min(k.thickness, floor - z0))
-        base = base + (tab_solid - cup)          # only outside the cup
+        # only outside the shape (overlapping its solid edge a little): never into the switch pocket
+        keep_out = inset(outline, 1.0) or outline
+        base = base + (tab_solid - Pos(cx, cy, z0 - 1) * extrude(keep_out, top - z0 + 2))
     text = bottom_text_solid(spec, outline, z0, cx, cy)
     if text is not None:
         base = base - Pos(0, 0, -0.01) * text        # flush pocket from below
@@ -788,15 +867,12 @@ def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
         outline, pre_warn = _cached(("outline",) + key, lambda: plate_outline(spec))
         body_part = next(pt for pt in res.parts if pt.role == "body")
         bb_body = body_part.solid.bounding_box()
-        rim = bb_body.max.Z                                  # the base is as high as the regular body
+        rim = bb_body.max.Z                                  # SHAPE_CLICKER.base_height
         mech = res.mech
-        # the shell reaches skirt_depth into the cup; over the switch body it stays high enough that a
-        # full press keeps min_press_clearance above the body's top (the switch plate)
-        skirt_world = rim - SHAPE_CLICKER.skirt_depth
-        keepout_world = bb_body.min.Z + mech.body.plate_top_z + mech.switch.travel + mech.min_press_clearance
+        # the button's walls end at its rim, level with the stem's end (cap_height in all); pressed, it
+        # goes into the base, far above the flat inner floor - nothing to cut out over the switch
         plain = dataclasses.replace(spec, content="none", with_text=False)
-        button, _, _ = _cached(("button",) + key, lambda: shape_cap(
-            plain, res.style, outline, cap_part.local, skirt_z=skirt_world - dz, keepout_z=keepout_world - dz))
+        button, _, _ = _cached(("button",) + key, lambda: shape_cap(plain, res.style, outline, cap_part.local))
         # the inlay depends on the geometry only (not on colours): a colour change reuses it
         ikey = ("inlay",) + key + _content_key(spec) + (round(spec.scale_pct, 2), round(spec.offset_x, 2),
                                                         round(spec.offset_y, 2), round(spec.rotation, 2))
@@ -817,7 +893,8 @@ def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
     tag = cap_part.group
     res.parts = [pt for pt in res.parts if pt.role not in ("cap", "legend")]
     res.parts.append(Part(f"{tag}_cap", "cap", _placed(plate, dx, dy, dz),
-                          spec.plate_color, cap_part.key_id, group=tag, local=plate))
+                          spec.plate_color, cap_part.key_id, group=tag, local=plate,
+                          envelope=_placed(button, dx, dy, dz)))
     for i, (colour, inlay) in enumerate(inlays):
         res.parts.append(Part(f"{tag}_legend" + (f"_{i + 1}" if i else ""), "legend",
                               _placed(inlay, dx, dy, dz),

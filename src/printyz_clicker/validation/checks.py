@@ -107,9 +107,11 @@ def validate(res: BuildResult, mesh_checks: bool = True) -> ValidationReport:
         side = (b.upper_recess - w_at) / 2
         rep.add("side clearance / מרווח צד", OK if side >= mech.min_side_clearance else ERROR,
                 f"{side:.2f} mm between keycap and recess wall at bottom-out")
+    # below_plate_depth is measured from the plate TOP (as in switch_proxy): housing + pins below it
     under = sw.below_plate_depth + sw.pin_length
-    rep.add("switch depth / עומק מתג", OK if under <= b.lower_pocket_depth else ERROR,
-            f"switch needs {under:.2f} mm under plate, pocket is {b.lower_pocket_depth:.2f}")
+    room = b.lower_pocket_depth + sw.plate_thickness
+    rep.add("switch depth / עומק מתג", OK if under <= room else ERROR,
+            f"switch needs {under:.2f} mm under the plate top, pocket gives {room:.2f}")
     rep.add("switch housing / בית המתג", OK if sw.bottom_housing_width <= b.lower_pocket - 0.1 else ERROR,
             f"housing {sw.bottom_housing_width} mm in a {b.lower_pocket} mm pocket")
     ledge = max((b.lower_pocket - sw.plate_hole) / 2, b.clip_notch_depth)
@@ -121,23 +123,25 @@ def validate(res: BuildResult, mesh_checks: bool = True) -> ValidationReport:
     rep.add("wall under partition", OK if lower_wall >= b.partition else ERROR,
             f"{lower_wall:.2f} mm (partition is supported from below)")
     rep.add("outer wall / דופן חיצונית", OK if b.outer_wall >= b.min_wall else ERROR, f"{b.outer_wall:.3f} mm")
-    rep.add("floor / תחתית", OK if b.floor >= 1.2 else ERROR, f"closed bottom, {b.floor:.2f} mm")
+    rep.add("floor / תחתית", OK if b.floor >= 1.0 - 1e-6 else ERROR, f"closed bottom, {b.floor:.2f} mm (min 1.0 = 5 layers)")
     rep.add("plate hole / פתח מתג", OK, f"{sw.plate_hole:.2f} × {sw.plate_hole:.2f} mm (developer-calibrated)")
 
     # --- real-geometry collision: keycap pressed vs body ----------------------
     body = next(pt for pt in res.parts if pt.role == "body")
     for cap in (pt for pt in res.parts if pt.role == "cap"):
-        ck = (id(body.solid), id(cap.solid))
+        # the envelope contains the cap (and its inlays): no overlap for it = none for the cap
+        csolid = cap.envelope if cap.envelope is not None else cap.solid
+        ck = (id(body.solid), id(csolid))
         hit = _COLLISION.get(ck)
-        if hit is not None and hit[0] is body.solid and hit[1] is cap.solid:
+        if hit is not None and hit[0] is body.solid and hit[1] is csolid:
             vol = hit[2]
         else:
-            moved = Pos(0, 0, -sw.travel) * cap.solid
+            moved = Pos(0, 0, -sw.travel) * csolid
             inter = body.solid & moved
             vol = sum(s.volume for s in inter.solids()) if inter is not None else 0.0
             if len(_COLLISION) > 2000:
                 _COLLISION.clear()
-            _COLLISION[ck] = (body.solid, cap.solid, vol)
+            _COLLISION[ck] = (body.solid, csolid, vol)
         if vol > 1e-3:
             rep.add(f"{cap.name} press collision", ERROR, f"{vol:.3f} mm³ overlap with body at bottom-out")
     rep.add("pressed keycaps vs body / התנגשות בלחיצה", OK, "keycaps moved by full travel, overlap checked")

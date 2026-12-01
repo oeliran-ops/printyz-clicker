@@ -65,6 +65,8 @@ class Part:
     group: str = ""           # parts of one printed object share a group (e.g. "key03")
     local: object = None      # keycap-local geometry (skirt at z=0) for print layout
     mesh: object = None       # exact mesh override (textured body); same frame as `solid`
+    envelope: object = None   # a solid that contains this part (e.g. a shape button before its inlay
+                              # pocket): collision checks may use it, it changes less often
 
 
 def part_mesh(part: "Part", tol: float | None = None, ang: float | None = None):

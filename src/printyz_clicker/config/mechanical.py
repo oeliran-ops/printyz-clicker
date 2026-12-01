@@ -89,6 +89,8 @@ class KeycapStyle:
     cross_length: float = 4.15  # VERIFY with a test print
     cross_width: float = 1.30   # VERIFY with a test print
     socket_depth: float = 3.80
+    stem_fillet: float = 1.20   # design value: concave fillet where the stem meets the keycap's inner top
+                                # (reinforces the stem root, the place where printed stems snapped)
 
     @property
     def top_width(self) -> float:
@@ -190,16 +192,32 @@ DEFAULT_PROFILE = MechanicalProfile()
 
 @dataclass(frozen=True)
 class ShapeClickerSpec:
-    """Shape clicker: a cup-shaped base and a button in the same shape that slides into it."""
+    """Shape clicker (the Bambu Lab shape clicker's proportions): a base in the shape with a flat inner
+    floor everywhere and a square pocket for the switch in it, and a button in the same shape (smaller
+    by the wall and the gap) that goes down into the base when pressed."""
 
-    wall: float = 2.0     # owner choice (reference measures 2.6): cup wall thickness around the button
-    gap: float = 0.8      # VERIFY: clearance between the button and the cup wall (each side). The first
-                          # print with 0.5 did not click (likely friction on the wall); widened.
+    wall: float = 2.0     # owner choice (reference measures 2.6): base wall thickness around the button
+    gap: float = 0.5      # clearance between the button and the base wall (each side): minimal, so the
+                          # button does not wobble (0.8 was tried and reverted by the owner)
     shell: float = 1.4          # MEASURED on the reference Bambu clicker button: button side wall
     top: float = 2.3            # MEASURED on the reference Bambu clicker button: top thickness (room for
                                 # a flush logo / lettering inlay)
-    skirt_depth: float = 3.5    # VERIFY: how deep the button's walls reach into the cup at rest (was 5.0:
-                                # less wall contact, less binding when the button tilts)
+    base_height: float = 17.7   # MEASURED on the reference Bambu shape clicker: base height
+    inner_floor: float = 9.44   # MEASURED on the reference Bambu shape clicker: base bottom -> the flat
+                                # inner floor, the top of the switch pocket (= the switch plate top)
+    bottom: float = 1.0         # design value: base bottom under the switch (8.3 mm of switch + pins below
+                                # the plate top leaves 0.14 mm to it)
+    cap_height: float = 7.9     # MEASURED on the reference Bambu shape clicker: the whole button, the
+                                # stem (cross) reaches down to the button's rim
+
+    def mechanics(self) -> "MechanicalProfile":
+        """The switch profile of the shape base: the plate top at inner_floor."""
+        import dataclasses
+
+        body = dataclasses.replace(
+            DEFAULT_PROFILE.body, height=self.base_height, floor=self.bottom,
+            lower_pocket_depth=self.inner_floor - DEFAULT_PROFILE.switch.plate_thickness - self.bottom)
+        return dataclasses.replace(DEFAULT_PROFILE, name="shape-clicker", body=body)
 
 
 SHAPE_CLICKER = ShapeClickerSpec()

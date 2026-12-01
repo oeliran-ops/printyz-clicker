@@ -17,7 +17,7 @@ const VIEWS = {
   top: { dir: [0, 1, 0], up: [0, 0, -1], ortho: true, zoom: 1.0 },
   side: { dir: [0, 0, 1], up: [0, 1, 0], ortho: true, zoom: 1.0 },
 };
-const LIFT = { cap: 1, legend: 1, stem: 1 };        // parts that ride up in the exploded view
+const LIFT = { cap: 1, legend: 1 };     // parts that ride up in the exploded view (the stem stays in the switch)
 
 export function createViewer(canvas, viewButtons = []) {
   // Matches the desktop studio viewer: same camera angles, a VTK-style "light kit" that moves with the

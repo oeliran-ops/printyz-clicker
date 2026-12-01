@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from build123d import (
-    Align, Axis, Box, Cylinder, Kind, Plane, Pos, RectangleRounded, Solid, extrude, fillet, loft,
+    Align, Axis, Box, Cylinder, Kind, Plane, Pos, RectangleRounded, Solid, Torus, extrude, fillet, loft,
 )
 
 from ..config.mechanical import KeycapStyle
@@ -45,8 +45,21 @@ def keycap_body(style: KeycapStyle) -> Solid:
         + Pos(0, 0, style.stem_offset - 0.1) * Box(style.cross_width, style.cross_length, sock_h,
                                                    align=(Align.CENTER, Align.CENTER, Align.MIN))
     )
-    cap = cap + (stem - cross)
+    cap = cap + (stem - cross) + stem_root_fillet(style, z_in_top)
     return _single_solid(cap)
+
+
+def stem_root_fillet(style: KeycapStyle, z_top: float):
+    """Concave ring that rounds the corner between the stem and the keycap's inner top at z_top: the
+    stem root is the weak spot (it snapped on prints), a fillet spreads the load over the top plate."""
+    f = min(style.stem_fillet, max(0.0, style.stem_length - style.socket_depth - 0.2))
+    if f <= 0.05:
+        return Solid()
+    r = style.stem_diameter / 2
+    ring = Pos(0, 0, z_top - f) * Cylinder(r + f, f + 0.05, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    hole = Pos(0, 0, z_top - f - 0.1) * Cylinder(r - 0.05, f + 0.3, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    cove = Pos(0, 0, z_top - f) * Torus(r + f, f)
+    return ring - hole - cove
 
 
 def _single_solid(shape) -> Solid:

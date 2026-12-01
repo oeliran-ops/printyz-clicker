@@ -364,6 +364,14 @@ def svg_sketch(path: str, normalise: bool = True) -> tuple[Sketch, list[str]]:
 
     # every path is filled by its own rule (nonzero / evenodd); the paths are then united: shapes on top
     # of each other (a shadow under the letters, layered logos) simply add up
+    # detail in proportion to the drawing: a traced logo has hundreds of points per contour; far fewer
+    # are needed for a result that is identical in print (the deviation is a hundredth of the size)
+    try:
+        boxes = [p.bbox() for p in flat]
+        size = max(max(b[1] for b in boxes) - min(b[0] for b in boxes), max(b[3] for b in boxes) - min(b[2] for b in boxes))
+    except Exception:  # noqa: BLE001
+        size = 100.0
+    step = max(size / 900.0, 1e-6)
     total, n_loops = None, 0
     for p in flat:
         el = getattr(p, "element", None)
@@ -380,7 +388,7 @@ def svg_sketch(path: str, normalise: bool = True) -> tuple[Sketch, list[str]]:
             n_loops += 1
             if n_loops > MAX_SVG_LOOPS:
                 raise SvgImportError("קובץ ה־SVG מורכב מדי. / SVG has too many shapes.")
-            n = max(24, min(MAX_SVG_POINTS, int(sub.length() / 0.5)))   # bounded work per contour
+            n = max(12, min(MAX_SVG_POINTS, int(sub.length() / step)))  # bounded work per contour
             pts = np.array([sub.point(t) for t in np.linspace(0, 1, n, endpoint=False)])
             loops.append(np.stack([pts.real, -pts.imag], 1).tolist())  # SVG y points down
         if not loops:
@@ -392,11 +400,8 @@ def svg_sketch(path: str, normalise: bool = True) -> tuple[Sketch, list[str]]:
         raise SvgImportError("לא נמצאו צורות מלאות בקובץ. / no filled shapes found.")
     from .shape_clicker import _from_xs
 
-    sk = _from_xs(total.simplify(1e-3))
+    sk = _from_xs(total.simplify(size * 0.0004))
     if sk is None:
-        raise SvgImportError("הצורות בקובץ מבטלות זו את זו. / shapes cancel out.")
-    sk = Sketch(sk.clean().faces())
-    if not sk.faces():
         raise SvgImportError("הצורות בקובץ מבטלות זו את זו. / shapes cancel out.")
     if not normalise:
         return sk, warnings

@@ -75,21 +75,45 @@ def test_button_keeps_the_regular_keycap_inside():
     assert abs(bb.min.Z) < 1e-3                                   # skirt bottom at z=0 (keycap frame)
 
 
-def test_button_slides_into_the_cup_and_presses_freely(fonts):
-    """At rest the button sits inside the cup; pressed fully it touches nothing and stays above the rim."""
-    from build123d import Pos
+def test_bambu_proportions_and_free_press(fonts):
+    """Base 17.7 with one flat inner floor at 9.44 (the switch pocket sunk into it), a 7.9 mm button
+    whose stem reaches its rim; pressed fully it goes into the base, touching nothing."""
+    from build123d import Pos, Vector
 
-    res = build_shape_clicker(ShapeSpec(shape="heart", size=50, content="none", keychain=False), fonts)
+    res = build_shape_clicker(ShapeSpec(shape="heart", size=50, content="none", keychain=True), fonts)
+    assert validate(res).passed
     base, button = _part(res, "body").solid, _part(res, "cap").solid
     bb, cb = base.bounding_box(), button.bounding_box()
-    assert cb.min.Z < bb.max.Z - 3                                     # really inside the cup
-    assert bb.size.Z <= res.mech.body.height + 1e-3                   # base no higher than the regular body
+    assert bb.size.Z == pytest.approx(SHAPE_CLICKER.base_height, abs=1e-3)
+    assert cb.size.Z == pytest.approx(SHAPE_CLICKER.cap_height, abs=1e-3)
+    assert res.mech.plate_top_z == pytest.approx(SHAPE_CLICKER.inner_floor, abs=1e-6)
+    # stem end level with the button's rim
+    assert res.style.stem_offset < 0.05
+    # flat floor: material just under 9.44 all over the cup (away from the switch), air just above it
+    floor = bb.min.Z + SHAPE_CLICKER.inner_floor
+    for x, y in ((-14, 4), (14, 4), (0, -14), (-9, -9)):
+        assert base.is_inside(Vector(x, y, floor - 0.2)) and not base.is_inside(Vector(x, y, floor + 0.2))
+    # the switch pocket stays open under the plate (no keychain tab or anything inside)
+    for x, y in ((0, 0), (5, 0), (0, 5), (-5, -5)):
+        assert not base.is_inside(Vector(x, y, bb.min.Z + 3))
     travel = res.mech.switch.travel
-    assert cb.max.Z - travel > bb.max.Z + 1                            # pressed, the button still stands out
-    assert cb.min.Z - travel > bb.min.Z + res.mech.body.floor          # and never reaches the cup floor
-    for d in (0.0, travel):
+    assert cb.min.Z - travel < bb.max.Z - 1                            # pressed, it goes into the base
+    assert cb.min.Z - travel > floor + 1                               # far above the inner floor
+    for d in (0.0, travel / 2, travel):
         inter = base & (Pos(0, 0, -d) * button)
         assert inter is None or sum(x.volume for x in inter.solids()) < 1e-3
+
+
+def test_stem_root_is_reinforced():
+    import dataclasses
+
+    from printyz_clicker.config.mechanical import KEYCAP_STYLES
+    from printyz_clicker.geometry.keycap import keycap_body
+
+    st = KEYCAP_STYLES["standard"]
+    plain = keycap_body(dataclasses.replace(st, stem_fillet=0.0))
+    filleted = keycap_body(st)
+    assert filleted.is_valid and filleted.volume > plain.volume + 3     # real material at the stem root
 
 
 def test_rotation_and_offset_move_content():
@@ -133,8 +157,8 @@ def test_base_is_a_cup_in_the_shape(fonts):
         assert abs(body.size.X - cap.size.X - 2 * WALL_GAP) < 0.6, shape
         # an inset heart / star is not symmetric, so its box centre moves a little
         assert abs(body.center().X - cap.center().X) < 0.8 and abs(body.center().Y - cap.center().Y) < 0.8
-        prism = _part(res, "body").solid.volume
-        assert prism < 0.5 * body.size.X * body.size.Y * body.size.Z  # a cup, not a solid block
+        solid = _part(res, "body").solid.volume
+        assert solid < body.size.X * body.size.Y * body.size.Z * 0.75  # open above the inner floor
 
 
 def test_keychain_tab_sticks_out_of_the_chosen_side(fonts):

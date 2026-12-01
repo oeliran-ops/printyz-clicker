@@ -243,45 +243,132 @@ def _fill_of(el, inherited):
     return "none" if fill.strip().lower() in ("none", "transparent") else fill
 
 
+MINOR_COLOUR_SHARE = 0.04     # a colour covering less of the drawing than this, made of thin slivers only
+DEBRIS_WIDTH = 0.012          # (mean width below this share of the drawing size) is edge debris - the
+                              # anti-aliasing fringes of a traced logo: it joins the nearest real colour
+
+
+def _element_area(el) -> tuple[float, float]:
+    """(filled area, outline length) of one SVG shape element in its own units (holes subtracted)."""
+    import math
+
+    tag = el.tag.rsplit("}", 1)[-1]
+
+    def num(k):
+        try:
+            return float(str(el.get(k, "0")).replace("px", "") or 0)
+        except ValueError:
+            return 0.0
+
+    if tag == "rect":
+        return num("width") * num("height"), 2 * (num("width") + num("height"))
+    if tag == "circle":
+        return math.pi * num("r") ** 2, 2 * math.pi * num("r")
+    if tag == "ellipse":
+        return math.pi * num("rx") * num("ry"), math.pi * (num("rx") + num("ry"))
+    pts = []
+    if tag in ("polygon", "polyline"):
+        vals = [float(v) for v in __import__("re").findall(r"-?[\d.]+(?:e-?\d+)?", el.get("points", ""))]
+        pts = [list(zip(vals[0::2], vals[1::2]))]
+    elif tag == "path":
+        from svgpathtools import parse_path
+
+        try:
+            path = parse_path(el.get("d", ""))
+        except Exception:  # noqa: BLE001
+            return 0.0, 0.0
+        for sub in path.continuous_subpaths():         # each segment's start and middle point
+            loop = []
+            for seg in sub:
+                for t in (0.0, 0.5):
+                    z = seg.point(t)
+                    loop.append((z.real, z.imag))
+            pts.append(loop)
+    total = length = 0.0
+    for loop in pts:
+        pairs = list(zip(loop, loop[1:] + loop[:1]))
+        total += sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in pairs) / 2
+        length += sum(math.hypot(x1 - x0, y1 - y0) for (x0, y0), (x1, y1) in pairs)
+    return abs(total), length
+
+
+def _scale_of(el) -> float:
+    """Area scale of the element's own transform attribute (1 without one)."""
+    t = el.get("transform")
+    if not t:
+        return 1.0
+    try:
+        from svgpathtools.parser import parse_transform
+
+        m = parse_transform(t)
+        return abs(m[0][0] * m[1][1] - m[0][1] * m[1][0]) or 1.0
+    except Exception:  # noqa: BLE001
+        return 1.0
+
+
 def svg_color_layers(svg: str, stock: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Split a (clean) SVG by fill colour: [(stock hex, layer SVG)] in paint order. Every colour becomes
-    the nearest filament in stock; more than MAX_SVG_COLOURS are merged into the closest of the most
-    used ones. One colour -> a single layer (the customer picks its colour as usual)."""
+    """Split a (clean) SVG by fill colour: [(stock hex, layer SVG)] in paint order. Colours covering
+    less than MINOR_COLOUR_SHARE of the drawing (edge fringes of a traced logo) join the nearest real
+    colour first, so a two-colour logo stays two colours. Every colour becomes the nearest filament in
+    stock; more than MAX_SVG_COLOURS are merged into the closest of the largest ones. One colour -> a
+    single layer (the customer picks its colour as usual)."""
     import copy
     import xml.etree.ElementTree as ET
 
     ET.register_namespace("", "http://www.w3.org/2000/svg")      # write plain <svg>, not <svg:svg>
     ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
     root = ET.fromstring(svg)
-    shapes, order = [], []                          # (element, rgb) in document (paint) order
+    shapes, order = [], []                          # (element, rgb, area) in document (paint) order
 
-    def walk(el, fill):
+    def walk(el, fill, scale):
         fill = _fill_of(el, fill)
+        scale = scale * _scale_of(el)
         tag = el.tag.rsplit("}", 1)[-1]
         if tag in ("defs", "clipPath", "mask", "style", "title", "desc", "metadata"):
             return
         if tag in _SHAPE_TAGS and fill != "none":
-            shapes.append((el, _rgb(fill) or (0, 0, 0)))
+            a, ln = _element_area(el)
+            shapes.append((el, _rgb(fill) or (0, 0, 0), a * scale, ln * scale ** 0.5))
         for ch in el:
-            walk(ch, fill)
+            walk(ch, fill, scale)
 
-    walk(root, "#000000")
+    walk(root, "#000000", 1.0)
     if not shapes:
         return [("", svg)]
-    pal = [(h, _rgb(h)) for _, h in stock if _rgb(h)]
+
+    def dist(a, b):
+        return sum((x - y) ** 2 for x, y in zip(a, b))
+
+    # 1. edge debris (a small share, thin slivers only) joins the nearest real colour
+    by_rgb: dict = {}
+    for _, c, a, ln in shapes:
+        x = by_rgb.setdefault(c, [0.0, 0.0])
+        x[0] += a
+        x[1] += ln
+    total = sum(a for a, _ in by_rgb.values())
+    span = (total ** 0.5) or 1.0                       # size of the drawing
+
+    def debris(c):
+        a, ln = by_rgb[c]
+        return a < total * MINOR_COLOUR_SHARE and 2 * a / max(ln, 1e-9) < span * DEBRIS_WIDTH
+
+    real = [c for c in by_rgb if not debris(c)] or [max(by_rgb, key=lambda c: by_rgb[c][0])]
+    own = [c if c in real else min(real, key=lambda r: dist(c, r)) for _, c, _, _ in shapes]
+    # 2. every colour -> the nearest filament in stock
+    pal = [h for _, h in stock if _rgb(h)]
 
     def nearest(c, choices):
-        return min(choices, key=lambda h: sum((a - b) ** 2 for a, b in zip(c, _rgb(h))))
+        return min(choices, key=lambda h: dist(c, _rgb(h)))
 
-    mapped = [nearest(c, [h for h, _ in pal]) for _, c in shapes] if pal else ["#000000"] * len(shapes)
-    counts: dict[str, int] = {}
-    for h in mapped:
-        counts[h] = counts.get(h, 0) + 1
+    mapped = [nearest(c, pal) for c in own] if pal else ["#000000"] * len(shapes)
+    area: dict[str, float] = {}
+    for h, (_, _, a, _) in zip(mapped, shapes):
+        area[h] = area.get(h, 0.0) + a + 1e-9
         if h not in order:
             order.append(h)
     if len(order) == 1:
         return [(order[0], svg)]
-    keep = sorted(order, key=lambda h: -counts[h])[:MAX_SVG_COLOURS]
+    keep = sorted(order, key=lambda h: -area[h])[:MAX_SVG_COLOURS]
     mapped = [h if h in keep else nearest(_rgb(h), keep) for h in mapped]
     order = [h for h in order if h in keep]
     layers = []
