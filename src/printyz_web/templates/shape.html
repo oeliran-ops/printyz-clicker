@@ -138,16 +138,22 @@
         <p class="muted small" id="count-note"></p></div>
       <div id="content-color-box"><h2>צבע העיצוב</h2><div class="swatches" id="c-content"></div></div>
       <div id="layer-box" hidden><h2>צבעי הציור</h2><div id="layer-rows"></div></div>
-      <div id="paint-box" hidden>
-        <h2>צביעה ידנית של אזור</h2>
-        <p class="muted small">בחרו צבע, ואז לחצו על האזור בציור שתרצו לצבוע בו. "ביטול" מחזיר צביעה אחורה.</p>
-        <div class="swatches" id="paint-colors"></div>
-        <div class="paint-view" id="paint-view" role="img" aria-label="הציור לצביעה – לחצו על אזור"></div>
-        <div id="paint-msg" aria-live="polite"></div>
-      </div>
-      <h2>צבע הכפתור</h2><div class="swatches" id="c-plate"></div>
+
+      <h2>צבע הכפתור</h2><div class="swatches"><button class="swatch" type="button" id="plate-auto" aria-pressed="true">אוטומטי <span class="muted small" id="plate-auto-name"></span></button><span class="swatches" id="c-plate" style="display:contents"></span></div>
+      <p class="muted small">אוטומטי = לבן מתחת לציור כהה, כהה מתחת לציור בהיר.</p>
       <h2>צבע הבסיס</h2><div class="swatches" id="c-body"></div>
       <div id="bottom-color-box" hidden><h2>צבע הכיתוב בתחתית</h2><div class="swatches" id="c-bottom"></div></div>
+      <div id="paint-box" hidden>
+        <h2>צביעה ידנית של אזור</h2>
+        <p class="muted small">1. בחרו צבע &nbsp; 2. לחצו על אזור בציור – הוא יסומן כאן בלבד &nbsp; 3. "צביעת האזור" מאשרת, ורק אז זה מופיע בקליקר.</p>
+        <div class="swatches" id="paint-colors"></div>
+        <div class="paint-view" id="paint-view" role="img" aria-label="הציור לצביעה – לחצו על אזור"></div>
+        <div class="paint-actions" id="paint-actions" hidden>
+          <button class="btn primary" type="button" id="paint-apply">צביעת האזור</button>
+          <button class="btn" type="button" id="paint-clear">ביטול הסימון</button>
+        </div>
+        <div id="paint-msg" aria-live="polite"></div>
+      </div>
     </div>
 
     <div class="step" data-step="keychain" role="tabpanel">
@@ -181,6 +187,7 @@
     </div>
   </section>
 </div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div class="pricebar"><div class="wrap">
   <div><div class="muted" style="font-size:13px">מחיר</div><div class="price" id="price" aria-live="polite">—</div></div>
   <div class="navbtns"><button class="btn" type="button" id="undo" disabled title="ביטול השינוי האחרון בעיצוב">↶ ביטול</button>

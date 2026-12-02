@@ -553,7 +553,7 @@ def paint_display(svg: str, stock: list[tuple[str, str]], limit: int) -> str:
 
 
 def paint_region(svg: str, x: float, y: float, colour: str, stock: list[tuple[str, str]], limit: int,
-                 colours: list[str]) -> dict:
+                 colours: list[str], select: bool = False) -> dict:
     """The customer coloured the area at (x, y) (SVG units) in `colour`: the visible piece of the top
     layer there - not what lies under it - is added over the drawing in that filament. Returns
     {"svg", "colors", "display"}; ValueError when nothing is there or the colour limit would be passed."""
@@ -579,15 +579,18 @@ def paint_region(svg: str, x: float, y: float, colour: str, stock: list[tuple[st
         visible = xs[i] - m.CrossSection.batch_boolean(above, m.OpType.Add) if above else xs[i]
         if (visible ^ probe).area() <= 0:
             continue
-        if layers[i][0].upper() == colour.upper():
-            return {"svg": svg, "colors": [h for h, _ in layers] if len(layers) > 1 else [],
-                    "display": paint_display(svg, stock, limit)}
         piece = next((pc for pc in visible.decompose() if (pc ^ probe).area() > 0), None)
+        same = layers[i][0].upper() == colour.upper()
         break
     if piece is None:
         raise ValueError("כאן אין ציור – לחצו על אזור צבוע בציור.")
     d = " ".join("M" + " L".join(f"{px:.3f} {-py:.3f}" for px, py in poly) + " Z"
                  for poly in piece.to_polygons() if len(poly) >= 3)
+    if select:                                   # only show which area would change (nothing applied)
+        return {"region": d, "same": same}
+    if same:
+        return {"svg": svg, "colors": [h for h, _ in layers] if len(layers) > 1 else [],
+                "display": paint_display(svg, stock, limit)}
     k = svg.rstrip().rfind("</svg>")
     new = _drop_hidden(svg[:k] + f'<path fill="{colour}" fill-rule="evenodd" d="{d}"/>' + svg[k:], stock)
     plan = _colour_plan(new, stock, MAX_SVG_COLOURS * 4)
@@ -596,6 +599,35 @@ def paint_region(svg: str, x: float, y: float, colour: str, stock: list[tuple[st
     out = svg_color_layers(new, stock, limit)
     return {"svg": new, "colors": [h for h, _ in out] if len(out) > 1 else [],
             "display": paint_display(new, stock, limit)}
+
+
+def _luma(hex_: str) -> float:
+    r, g, b = (_rgb(hex_) or (0, 0, 0))
+    lin = [((v / 255) / 12.92) if v / 255 <= 0.04045 else (((v / 255) + 0.055) / 1.055) ** 2.4 for v in (r, g, b)]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def auto_plate(res, spec, policy: CustomerPolicy) -> None:
+    """Button colour by contrast: a dark drawing gets a light button, a light drawing a dark one (the
+    lightest / darkest filament in stock); without a drawing the button is light. Only the cap part's
+    colour changes - no geometry is rebuilt."""
+    if not getattr(spec, "plate_auto", False):
+        return
+    stock = [c.hex for c in policy.stock_colors()]
+    if not stock:
+        return
+    light, dark = max(stock, key=_luma), min(stock, key=_luma)
+    legends = [pt for pt in res.parts if pt.role == "legend"]
+    if legends:
+        vol = [max(pt.solid.volume, 1e-6) for pt in legends]          # same depth: volume ~ area
+        lum = sum(v * _luma(pt.color) for v, pt in zip(vol, legends)) / sum(vol)
+        pick = light if lum < 0.35 else dark
+    else:
+        pick = light
+    spec.plate_color = pick
+    for pt in res.parts:
+        if pt.role == "cap":
+            pt.color = pick
 
 
 def library_icons(lib: list[dict]) -> dict[str, dict]:
@@ -643,10 +675,13 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
         else:
             spec.icon = "star"
     elif spec.content == "svg":
-        try:
-            svg = clean_svg(data.get("svg", ""), MAX_DESIGN_SVG_BYTES).replace("<!-- had-picture -->", "")
-        except ValueError as e:
-            errors.append(str(e))
+        if not str(data.get("svg") or "").strip():
+            spec.content = "none"                 # picture / logo not chosen yet: the plain button for now
+        else:
+            try:
+                svg = clean_svg(data.get("svg", ""), MAX_DESIGN_SVG_BYTES).replace("<!-- had-picture -->", "")
+            except ValueError as e:
+                errors.append(str(e))
     if svg:
         try:
             limit = max_colours(data.get("_features"))
@@ -677,6 +712,7 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
     cols = data.get("colors") or {}
     pick = lambda k, d: cols.get(k) if policy.color_allowed(cols.get(k, "")) else d  # noqa: E731
     spec.plate_color = pick("plate", policy.default_cap)
+    spec.plate_auto = cols.get("plate") == "auto"          # chosen by contrast with the drawing (auto_plate)
     spec.content_color = pick("content", policy.default_legend)
     spec.body_color = pick("body", policy.default_body)
     kc = data.get("keychain") or {}
@@ -748,6 +784,8 @@ def preview(data: dict, policy_d: dict, pricing_d: dict, lib: list[dict]) -> dic
     if res.errors or not res.parts:
         out["errors"] = [e.split(" / ")[0] for e in res.errors] or ["לא ניתן לבנות את הקליקר."]
         return out
+    auto_plate(res, spec, policy)
+    out["plate_color"] = spec.plate_color
     rep = validate(res, mesh_checks=False)
     out["errors"] = customer_errors(rep)
     out["warnings"] = sorted({w.split(" / ")[0] for w in res.warnings + spec.warnings})[:4]
@@ -838,6 +876,7 @@ def make_order_file(data: dict, policy_d: dict, pricing_d: dict, lib: list[dict]
     res = _build(spec, svg)
     if res.errors or not res.parts:
         return {"errors": [e.split(" / ")[0] for e in res.errors] or ["לא ניתן לבנות את הקליקר."]}
+    auto_plate(res, spec, policy)
     rep = validate(res, mesh_checks=False)
     if rep.errors:
         return {"errors": customer_errors(rep)}

@@ -299,7 +299,9 @@ def _sketch_xs(sk: Sketch):
     loops = []
     for f in sk.faces():
         for w in [f.outer_wire(), *f.inner_wires()]:
-            loops.append(_wire_points(w, step).tolist())
+            lp = _wire_points(w, step)
+            if len(lp) >= 3:
+                loops.append(lp.tolist())
     return m.CrossSection(loops, m.FillRule.EvenOdd)
 
 
@@ -500,6 +502,8 @@ def _wire_points(w, step: float):
 
     pts: list = []
     end = None
+    if not w.edges():                       # an empty contour (left by a repaired face): nothing to sample
+        return np.zeros((0, 2))
     edges = w.order_edges()
     for e in edges:
         if e.geom_type == GeomType.LINE:
@@ -532,6 +536,8 @@ def _to_xs(sk: Sketch):
     loops = []
     for f in sk.faces():                        # every contour counter-clockwise, so NonZero = union
         lp = _wire_points(f.outer_wire(), 0.2)
+        if len(lp) < 3:
+            continue
         x, y = lp[:, 0], lp[:, 1]
         loops.append(lp if (x * np.roll(y, -1) - np.roll(x, -1) * y).sum() > 0 else lp[::-1])
     return m.CrossSection([lp.tolist() for lp in loops], m.FillRule.NonZero) if loops else None

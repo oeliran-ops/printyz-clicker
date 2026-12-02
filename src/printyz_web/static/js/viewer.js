@@ -129,5 +129,7 @@ export function createViewer(canvas, viewButtons = []) {
     showParts,
     setView,
     set(o) { Object.assign(opts, o); applyOptions(); },
+    // new colours for the parts shown (same order), at once - no new geometry needed
+    recolor(list) { model.children.forEach((m, i) => { if (list[i]) m.material.color.set(list[i]); }); },
   };
 }

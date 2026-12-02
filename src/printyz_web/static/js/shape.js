@@ -71,6 +71,7 @@ function restoreDesign(d) {                      // everything checked against t
   state.detected = Math.max(0, Math.min(4, Math.round(+d.detected) || 0));
   for (const k of ["scale_pct", "rotation", "offset_x", "offset_y"]) if (Number.isFinite(+d[k])) state[k] = +d[k];
   for (const w of ["plate", "content", "body", "bottom"]) if (d.colors && okHex(d.colors[w])) state.colors[w] = d.colors[w];
+  if (d.colors && d.colors.plate === "auto") state.colors.plate = "auto";
   if (typeof d.bottomText === "string") state.bottomText = d.bottomText.slice(0, 40);
   if (d.keychain) state.keychain = { enabled: d.keychain.enabled !== false, side: SIDES[d.keychain.side] ? d.keychain.side : "top" };
   if (Number.isFinite(+d.kcOffset)) state.kcOffset = Math.max(-20, Math.min(20, +d.kcOffset));
@@ -100,6 +101,7 @@ $("#undo").addEventListener("click", () => {
   $("#undo").disabled = !history.length;
   renderAll();
   update(true, false);
+  toast("↶ השינוי האחרון בוטל");
 });
 
 // ------------------------------------------------------------------ 3D view
@@ -122,6 +124,7 @@ let notes = [];                                    // about the last upload; kep
 function update(now, record = true) {
   if (record) { remember(); notes = []; showMessages([], []); }
   saveDesign();
+  if (lastRoles.length) viewer.recolor(partColours());
   clearTimeout(timer);
   timer = setTimeout(requestPreview, now === true ? 0 : 300);
 }
@@ -142,18 +145,27 @@ function design() {
 // One request at a time: while the server is building, further changes only mark the design dirty, and
 // the latest design is sent once the build is done - no queue of stale builds while the customer types.
 let inFlight = false, dirty = false;
+const previewCache = new Map();                   // design -> server answer, the last few
 async function requestPreview() {
   if (inFlight) { dirty = true; return; }
   inFlight = true; dirty = false;
   const my = ++seq;
   $("#busy").classList.add("on");
   try {
-    const r = await fetch("/api/shape/preview", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(design()) });
-    const data = await r.json();
+    const body = JSON.stringify(design());
+    let data = previewCache.get(body);                  // undo / going back: shown at once
+    if (!data) {
+      const r = await fetch("/api/shape/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      data = await r.json();
+      if (r.ok && !data.errors.length) {
+        previewCache.set(body, data);
+        if (previewCache.size > 16) previewCache.delete(previewCache.keys().next().value);
+      }
+    }
     if (my !== seq || dirty) return;          // a newer design is waiting: skip drawing this one
     showMessages(data.errors, [...notes, ...(data.warnings || [])]);
-    if (data.parts.length) viewer.showParts(data.parts);
+    if (data.plate_color) { autoPlate = data.plate_color; renderPlate(); }
+    if (data.parts.length) { viewer.showParts(data.parts); lastRoles = data.parts.map((x) => x.role); }
     if (data.size && data.size !== state.size) {        // the server raised it to what the design needs
       setSize(data.size); committed = snapshot(); saveDesign();
     }
@@ -383,23 +395,79 @@ async function pickColorCount(n) {
   }
 }
 
+// ------------------------------------------------------------------ button colour: automatic or chosen
+let autoPlate = "";                                       // what the server chose for "auto"
+function renderPlate() {
+  const auto = state.colors.plate === "auto";
+  $("#plate-auto").setAttribute("aria-pressed", String(auto));
+  const c = cfg.colors.find((x) => x.hex === autoPlate);
+  $("#plate-auto-name").textContent = auto && c ? `(${c.name})` : "";
+  swatchRow($("#c-plate"), cfg.colors, auto ? "" : state.colors.plate,
+    (h) => { state.colors.plate = h; renderPlate(); update(); });
+}
+$("#plate-auto").addEventListener("click", () => { state.colors.plate = "auto"; renderPlate(); update(); });
+
+// colours are shown in the 3D view at once (the geometry does not change); the server confirms
+let lastRoles = [];
+function partColours() {
+  let li = 0;
+  const multi = contentKind() === "svg" && state.layerColors.length > 1;
+  return lastRoles.map((r) => {
+    if (r === "body") return state.colors.body;
+    if (r === "cap") return state.colors.plate === "auto" ? autoPlate : state.colors.plate;
+    if (r === "base_text") return state.colors.bottom;
+    if (r === "legend") { const c = multi ? state.layerColors[li] : state.colors.content; li++; return c; }
+    return null;
+  });
+}
+function toast(text) {
+  const t = $("#toast");
+  t.textContent = text; t.classList.add("on");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("on"), 1600);
+}
+
 // ------------------------------------------------------------------ colouring areas by hand
-let brush = null, paintKey = "", paintSvg = "";
+// A tap only marks the area in the colouring window; "צביעת האזור" applies it to the design.
+let brush = null, paintKey = "", paintSvg = "", picked = null;
 function layerHexes() {                                  // the colours the customer sees, layer by layer
   return state.layerColors.length > 1 ? state.layerColors.slice() : [state.colors.content];
 }
 function paintStyle() {
   return layerHexes().map((h, i) => `.pz-l${i} *{fill:${h}!important}`).join("");
 }
+function paintShown() {
+  return contentKind() === "svg" && !!state.svg && state.content !== "icon" && state.content !== "icon_text";
+}
+function clearPick() {
+  picked = null;
+  $("#paint-actions").hidden = true;
+  const old = $("#paint-view svg .pz-pick");
+  if (old) old.remove();
+}
+function drawPick() {
+  const svg = $("#paint-view svg");
+  if (!svg || !picked) return;
+  let path = svg.querySelector(".pz-pick");
+  if (!path) {
+    path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("class", "pz-pick"); path.setAttribute("fill-rule", "evenodd");
+    path.setAttribute("stroke", "#FF3B30"); path.setAttribute("stroke-width", "3");
+    path.setAttribute("stroke-dasharray", "6 4"); path.setAttribute("vector-effect", "non-scaling-stroke");
+    svg.append(path);
+  }
+  path.setAttribute("d", picked.region);
+  path.setAttribute("fill", brush); path.setAttribute("fill-opacity", "0.9");
+  $("#paint-actions").hidden = false;
+}
 async function renderPaint() {
-  const show = contentKind() === "svg" && !!state.svg && state.content !== "icon" && state.content !== "icon_text";
+  const show = paintShown();
   $("#paint-box").hidden = !show;
-  if (!show) return;
+  if (!show) { clearPick(); return; }
   if (!brush || !cfg.colors.some((c) => c.hex === brush)) brush = cfg.colors[0].hex;
-  swatchRow($("#paint-colors"), cfg.colors, brush, (h) => { brush = h; renderPaint(); });
+  swatchRow($("#paint-colors"), cfg.colors, brush, (h) => { brush = h; drawPick(); });
   const key = state.svg.length + ":" + state.svg.slice(-200) + "|" + state.colorCount;
   if (key !== paintKey) {
-    paintKey = key;
+    paintKey = key; picked = null;
     try {
       const r = await fetch("/api/shape/paint", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ svg: state.svg, color_count: state.colorCount }) });
@@ -410,6 +478,7 @@ async function renderPaint() {
   }
   const view = $("#paint-view");
   view.innerHTML = paintSvg;
+  $("#paint-actions").hidden = !picked;
   const svg = view.querySelector("svg");
   if (!svg) return;
   const st = document.createElementNS("http://www.w3.org/2000/svg", "style");
@@ -418,29 +487,49 @@ async function renderPaint() {
   svg.addEventListener("click", (e) => {
     const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
     const p = pt.matrixTransform(svg.getScreenCTM().inverse());
-    paintAt(p.x, p.y);
+    pickAt(p.x, p.y);
   });
+  drawPick();
 }
-async function paintAt(x, y) {
-  const view = $("#paint-view");
-  view.classList.add("busy");
+async function paintCall(extra) {
+  const r = await fetch("/api/shape/paint", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ svg: state.svg, colors: layerHexes(), color_count: state.colorCount, color: brush, ...extra }) });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.detail || "שגיאה");
+  return data;
+}
+async function pickAt(x, y) {
+  $("#paint-msg").replaceChildren();
   try {
-    const r = await fetch("/api/shape/paint", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ svg: state.svg, x, y, color: brush, colors: layerHexes(), color_count: state.colorCount }) });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.detail || "שגיאה");
+    const data = await paintCall({ x, y, select: true });
+    picked = { x, y, region: data.region };
+    drawPick();
+  } catch (e) {
+    clearPick();
+    $("#paint-msg").replaceChildren(el("div", { class: "msg warn" }, String(e.message || e)));
+  }
+}
+$("#paint-clear").addEventListener("click", clearPick);
+$("#paint-apply").addEventListener("click", async () => {
+  if (!picked) return;
+  const view = $("#paint-view");
+  view.classList.add("busy"); $("#paint-apply").disabled = true;
+  try {
+    const data = await paintCall({ x: picked.x, y: picked.y });
     state.svg = data.svg; state.layerColors = data.colors || []; state.colorCount = 0;
     state.detected = Math.max(1, state.layerColors.length);
     if (!state.layerColors.length) state.colors.content = brush;      // the whole drawing is one colour now
+    picked = null;
     paintKey = state.svg.length + ":" + state.svg.slice(-200) + "|0"; paintSvg = data.display;
-    renderLayerColors(); update(true);
     $("#paint-msg").replaceChildren();
+    renderLayerColors(); update(true);
+    toast("האזור נצבע");
   } catch (e) {
     $("#paint-msg").replaceChildren(el("div", { class: "msg warn" }, String(e.message || e)));
   } finally {
-    view.classList.remove("busy");
+    view.classList.remove("busy"); $("#paint-apply").disabled = false;
   }
-}
+});
 
 function renderLayerColors() {
   renderColorCount();
@@ -457,7 +546,7 @@ function renderLayerColors() {
 }
 
 function renderColors() {
-  swatchRow($("#c-plate"), cfg.colors, state.colors.plate, (h) => { state.colors.plate = h; update(); });
+  renderPlate();
   swatchRow($("#c-content"), cfg.colors, state.colors.content, (h) => { state.colors.content = h; renderPaint(); update(); });
   swatchRow($("#c-body"), cfg.colors, state.colors.body, (h) => { state.colors.body = h; update(); });
   const bottom = !!(cfg.features && cfg.features.bottom_text);
@@ -635,7 +724,7 @@ for (const [id, take] of [["#img-drop", takeImage], ["#svg-drop", takeSvg]]) {
 // ------------------------------------------------------------------ init
 async function init() {
   cfg = await (await fetch("/api/shape/config")).json();
-  state.colors = { plate: cfg.defaults.cap, content: cfg.defaults.legend, body: cfg.defaults.body, bottom: cfg.defaults.cap };
+  state.colors = { plate: "auto", content: cfg.defaults.legend, body: cfg.defaults.body, bottom: cfg.defaults.cap };
   $("#bottom-text").addEventListener("input", (e) => {
     state.bottomText = e.target.value.slice(0, 40);
     $("#bottom-color-box").hidden = !state.bottomText.trim();

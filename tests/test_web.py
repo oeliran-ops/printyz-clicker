@@ -882,3 +882,35 @@ def test_shape_clicker_starts_at_the_largest_size():
     assert spec.size == MAX_SIZE
     js = (Path(__file__).parents[1] / "src/printyz_web/static/js/shape.js").read_text()
     assert "state.size = cfg.max_size" in js
+
+
+def test_painted_picture_builds(client):
+    """A traced picture, an area coloured by hand, then the clicker is built (no empty contours left
+    by repaired faces), with the button colour chosen automatically by contrast."""
+    import io
+    import re as _re
+
+    from PIL import Image, ImageDraw
+
+    from printyz_web import shape as sh
+
+    have = [c["hex"] for c in client.get("/api/shape/config").json()["colors"]]
+    im = Image.new("RGBA", (900, 900), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.ellipse((100, 100, 800, 800), fill=(20, 20, 20, 255), outline=(250, 250, 250, 255), width=40)
+    d.ellipse((300, 300, 450, 420), fill=(250, 250, 250, 255))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    r = client.post("/api/shape/image", files={"file": ("p.png", buf.getvalue(), "image/png")}).json()
+    vb = [float(v) for v in _re.search(r'viewBox="([^"]+)"', r["svg"]).group(1).split()]
+    sel = client.post("/api/shape/paint", json={"svg": r["svg"], "x": vb[2] * 0.6, "y": vb[3] * 0.6, "color": have[-1],
+                                               "colors": r["colors"] or [have[0]], "select": True}).json()
+    assert sel["region"].startswith("M")
+    pr = client.post("/api/shape/paint", json={"svg": r["svg"], "x": vb[2] * 0.6, "y": vb[3] * 0.6, "color": have[-1],
+                                              "colors": r["colors"] or [have[0]]}).json()
+    out = client.post("/api/shape/preview", json=SHAPE | {"content": "svg", "svg": pr["svg"], "layer_colors": pr["colors"],
+                                                         "colors": {"plate": "auto"}}).json()
+    assert out["errors"] == [] and out["plate_color"] in have
+    legends = {x["color"] for x in out["parts"] if x["role"] == "legend"}
+    assert legends and (legends == set(pr["colors"]) or not pr["colors"])    # one colour: the page sets it
+    assert sh.MAX_DESIGN_SVG_BYTES > len(pr["svg"])

@@ -345,7 +345,8 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                 want = shape.wanted_colours(body, limit) or limit
                 return {"display": await in_pool(shape.paint_display, svg, stock, want)}
             return await in_pool(shape.paint_region, svg, float(body["x"]), float(body["y"]),
-                                 str(body.get("color", "")), stock, limit, colours, lane=visitor_lane(request))
+                                 str(body.get("color", "")), stock, limit, colours, bool(body.get("select")),
+                                 lane=visitor_lane(request))
         except (ValueError, TypeError, KeyError) as e:
             raise HTTPException(400, str(e) or "לא ניתן לצבוע כאן.") from e
 

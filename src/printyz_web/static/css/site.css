@@ -207,3 +207,6 @@ h2.sec{font-size:18px}
 .paint-view{margin:10px 0;border:1px solid var(--line);border-radius:12px;background:#fff;padding:8px;cursor:crosshair}
 .paint-view svg{display:block;width:100%;height:auto;max-height:340px;touch-action:manipulation}
 .paint-view.busy{opacity:.55;pointer-events:none}
+.paint-actions{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 8px}
+.toast{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);background:#1F2328;color:#fff;padding:10px 16px;border-radius:12px;font-size:15px;z-index:50;opacity:0;pointer-events:none;transition:opacity .2s}
+.toast.on{opacity:.95}

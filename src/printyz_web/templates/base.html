@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="only light">
-<meta name="supported-color-schemes" content="light">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<meta name="darkreader-lock">
 <title>{% block title %}{{ site }}{% endblock %}</title>
 {% set desc = "עיצוב קליקר מכני אישי – בצורה, עם שם, אייקון או ציור שלכם – מודפס בתלת־ממד. מתנות אישיות ומיתוג" %}
 <meta name="description" content="{{ desc }}">
@@ -24,7 +25,7 @@
 <link rel="icon" href="{{ asset('favicon.png') }}">
 <link rel="apple-touch-icon" href="{{ asset('apple-touch-icon.png') }}">
 <meta name="theme-color" content="#0E0E0E">
-<meta name="color-scheme" content="only light">
+<meta name="color-scheme" content="light dark">
 <link rel="stylesheet" href="{{ asset('css/site.css') }}">
 {% block head %}{% endblock %}
 </head>

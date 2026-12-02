@@ -118,25 +118,43 @@ $("#undo").addEventListener("click", () => {
   const st = undoStack();
   if (!st.length) return;
   const prev = JSON.parse(st.pop());
-  try {
-    sessionStorage.setItem(UNDO, JSON.stringify(st));
-    keep(STORE, JSON.stringify({ ...prev, step: currentStep, t: Date.now() }));
-  } catch (e) { /* ignore */ }
-  location.reload();
+  try { sessionStorage.setItem(UNDO, JSON.stringify(st)); } catch (e) { /* ignore */ }
+  Object.assign(state, prev, { colors: { ...prev.colors }, keychain: { ...prev.keychain },
+    layout: { ...prev.layout }, extras: [...(prev.extras || [])] });
+  committed = JSON.stringify(state);
+  $("#undo").disabled = !st.length;
+  renderControls();
+  saveDesign();
+  clearTimeout(timer); requestPreview();
+  toast("↶ השינוי האחרון בוטל");
 });
+function toast(text) {
+  const t = $("#toast");
+  if (!t) return;
+  t.textContent = text; t.classList.add("on");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("on"), 1600);
+}
 
 // One request at a time: while the server is building, further changes only mark the design dirty, and
 // the latest design is sent once the build is done - no queue of stale builds while the customer types.
 let inFlight = false, dirty = false;
+const previewCache = new Map();                   // design -> server answer, the last few
 async function requestPreview() {
   if (inFlight) { dirty = true; return; }
   inFlight = true; dirty = false;
   const my = ++seq;
   $("#busy").classList.add("on");
   try {
-    const r = await fetch("/api/preview", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(design()) });
-    const data = await r.json();
+    const body = JSON.stringify(design());
+    let data = previewCache.get(body);                  // undo / going back: shown at once
+    if (!data) {
+      const r = await fetch("/api/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      data = await r.json();
+      if (r.ok && !data.errors.length) {
+        previewCache.set(body, data);
+        if (previewCache.size > 16) previewCache.delete(previewCache.keys().next().value);
+      }
+    }
     if (my !== seq || dirty) return;          // a newer design is waiting: skip drawing this one
     lastPreview = data;
     showMessages(data.errors, data.warnings);
@@ -251,25 +269,14 @@ for (const id of ["#kcoff", "#kcoff-n"]) {
 }
 
 // ------------------------------------------------------------------ init
-async function init() {
-  cfg = await (await fetch("/api/config")).json();
-  state.colors = { ...cfg.defaults };
-  state.mode = cfg.modes.includes("flush") ? "flush" : cfg.modes[0];
-  state.keycap = cfg.keycaps[0];
-  state.layout.style = cfg.layouts.includes("row") ? "row" : cfg.layouts[0];
-  state.texture = cfg.textures.includes("smooth") ? "smooth" : cfg.textures[0];
-
-  // fonts: each card is drawn in its own font
-  const css = cfg.fonts.map((f) => `@font-face{font-family:"pf-${f.id.replace(/[^a-z0-9]/gi, "")}";src:url(/fonts/${encodeURIComponent(f.id)});font-display:swap}`).join("\n");
-  document.head.append(el("style", { html: css }));
-  state.font = (cfg.fonts.find((f) => f.id === "gf:rubik-700") || cfg.fonts[0] || {}).id;
-  const saved = loadDesign();
-  if (saved) restoreDesign(saved);
+// every control drawn from `state` (at the start and after undo)
+let usableFonts = () => [], renderFonts = () => {};
+function renderControls() {
   $("#text").value = state.text;
   $("#size").value = state.size_pct; $("#size-out").textContent = `${state.size_pct}%`;
   // Hebrew text: only fonts that have Hebrew letters
-  const usableFonts = () => (/[\u0590-\u05FF]/.test(state.text) ? cfg.fonts.filter((f) => f.hebrew) : cfg.fonts);
-  const renderFonts = () => optionGroup($("#fonts"), usableFonts().map((f) => f.id), state.font,
+  usableFonts = () => (/[\u0590-\u05FF]/.test(state.text) ? cfg.fonts.filter((f) => f.hebrew) : cfg.fonts);
+  renderFonts = () => optionGroup($("#fonts"), usableFonts().map((f) => f.id), state.font,
     (id) => { state.font = id; update(); },
     (id) => { const f = cfg.fonts.find((x) => x.id === id);
       return [el("span", { class: "sample", style: `font-family:"pf-${id.replace(/[^a-z0-9]/gi, "")}"` }, state.text || "שלום"),
@@ -309,6 +316,23 @@ async function init() {
   optionGroup($("#kc-shape"), ["rounded", "round", "square"], state.keychain.shape,
     (v) => { state.keychain.shape = v; update(); }, (v) => NAMES.shapes[v]);
 
+}
+
+async function init() {
+  cfg = await (await fetch("/api/config")).json();
+  state.colors = { ...cfg.defaults };
+  state.mode = cfg.modes.includes("flush") ? "flush" : cfg.modes[0];
+  state.keycap = cfg.keycaps[0];
+  state.layout.style = cfg.layouts.includes("row") ? "row" : cfg.layouts[0];
+  state.texture = cfg.textures.includes("smooth") ? "smooth" : cfg.textures[0];
+
+  // fonts: each card is drawn in its own font
+  const css = cfg.fonts.map((f) => `@font-face{font-family:"pf-${f.id.replace(/[^a-z0-9]/gi, "")}";src:url(/fonts/${encodeURIComponent(f.id)});font-display:swap}`).join("\n");
+  document.head.append(el("style", { html: css }));
+  state.font = (cfg.fonts.find((f) => f.id === "gf:rubik-700") || cfg.fonts[0] || {}).id;
+  const saved = loadDesign();
+  if (saved) restoreDesign(saved);
+  renderControls();
   if (!cfg.symbols.length) { $("#tab-symbols").hidden = true; }
   const symBox = $("#symbols");
   for (const s of cfg.symbols) {
