@@ -331,6 +331,24 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
 
+    @app.post("/api/shape/paint")
+    async def api_shape_paint(request: Request):
+        """Colouring by hand: the area of the drawing at (x, y) gets the chosen filament. Without a point:
+        the drawing for the colouring screen only."""
+        body = await request.json()
+        stock = [(c.name, c.hex) for c in policy().stock_colors()]
+        limit = shape.max_colours(db.get("shape_features", {}))
+        try:
+            svg = shape.clean_svg(str(body.get("svg", "")), shape.MAX_DESIGN_SVG_BYTES)
+            colours = [str(c) for c in (body.get("colors") or [])][:shape.MAX_SVG_COLOURS]
+            if body.get("x") is None:
+                want = shape.wanted_colours(body, limit) or limit
+                return {"display": await in_pool(shape.paint_display, svg, stock, want)}
+            return await in_pool(shape.paint_region, svg, float(body["x"]), float(body["y"]),
+                                 str(body.get("color", "")), stock, limit, colours, lane=visitor_lane(request))
+        except (ValueError, TypeError, KeyError) as e:
+            raise HTTPException(400, str(e) or "לא ניתן לצבוע כאן.") from e
+
     @app.post("/api/shape/preview")
     async def api_shape_preview(request: Request):
         data = await request.json()

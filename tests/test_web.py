@@ -834,3 +834,51 @@ def test_different_colours_never_share_a_filament():
     stock = [("w", "#F2F2F2"), ("k", "#2B2B2B"), ("r", "#E01010"), ("br", "#8D6E63")]
     cols = [h for h, _ in svg_color_layers(clean_svg(svg), stock)]
     assert len(cols) == 2 and len(set(cols)) == 2
+
+
+def test_customer_colours_an_area_by_hand(client):
+    """Tap an area: only the visible piece there changes colour, it becomes real geometry, the colour
+    limit holds, and a colour painted over completely stops counting."""
+    from printyz_web import shape as sh
+
+    stock = [("w", "#F2F2F2"), ("k", "#2B2B2B"), ("y", "#FFD400"), ("r", "#E01010"), ("b", "#1E5FD9")]
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#FFD400"/>'
+           '<circle cx="30" cy="40" r="10" fill="#2B2B2B"/><circle cx="70" cy="40" r="10" fill="#2B2B2B"/></svg>')
+    r = sh.paint_region(svg, 70, 40, "#E01010", stock, 4, ["#FFD400", "#2B2B2B"])
+    assert r["colors"] == ["#FFD400", "#2B2B2B", "#E01010"] and "pz-l2" in r["display"]
+    red = sh._layer_xs(dict(sh.svg_color_layers(r["svg"], stock))["#E01010"])
+    assert abs(red.area() - 3.14159 * 100) < 8                       # just the right eye
+    bg = sh.paint_region(r["svg"], 5, 5, "#1E5FD9", stock, 4, r["colors"])
+    assert "#FFD400" not in bg["colors"] and len(bg["colors"]) == 3    # yellow is gone, eyes untouched
+    left = sh.paint_region(bg["svg"], 30, 40, "#F2F2F2", stock, 3, bg["colors"])
+    assert "#2B2B2B" not in left["colors"] and len(left["colors"]) == 3   # black painted over: still 3
+    three = svg.replace("</svg>", '<circle cx="50" cy="80" r="8" fill="#2B2B2B"/></svg>')
+    one = sh.paint_region(three, 70, 40, "#E01010", stock, 3, ["#FFD400", "#2B2B2B"])
+    with pytest.raises(ValueError):
+        sh.paint_region(one["svg"], 50, 80, "#1E5FD9", stock, 3, one["colors"])   # a 4th colour, limit 3
+    with pytest.raises(ValueError):
+        sh.paint_region(bg["svg"], 500, 500, "#F2F2F2", stock, 4, bg["colors"])  # nothing there
+    # through the site, and the painted drawing builds
+    have = [c["hex"] for c in client.get("/api/shape/config").json()["colors"]]   # the shop's stock now
+    c0, c1, c2 = have[:3]
+    two = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="{c0}"/>'
+           f'<circle cx="50" cy="50" r="20" fill="{c1}"/></svg>')
+    disp = client.post("/api/shape/paint", json={"svg": two}).json()
+    assert disp["display"].startswith("<svg") and "pz-l1" in disp["display"]
+    p = client.post("/api/shape/paint", json={"svg": two, "x": 50, "y": 50, "color": c2,
+                                             "colors": [c0, c1]}).json()
+    assert c2 in p["colors"] and c1 not in p["colors"]
+    out = client.post("/api/shape/preview", json=SHAPE | {"content": "svg", "svg": p["svg"],
+                                                         "layer_colors": p["colors"]}).json()
+    assert out["errors"] == [] and {x["color"] for x in out["parts"] if x["role"] == "legend"} == set(p["colors"])
+
+
+def test_shape_clicker_starts_at_the_largest_size():
+    from printyz_clicker.geometry.shape_clicker import MAX_SIZE
+    from printyz_web.shape import sanitize
+    from printyz_clicker.config.customer_policy import CustomerPolicy
+
+    spec, _, _ = sanitize({"shape": "heart", "content": "none"}, CustomerPolicy(), [])
+    assert spec.size == MAX_SIZE
+    js = (Path(__file__).parents[1] / "src/printyz_web/static/js/shape.js").read_text()
+    assert "state.size = cfg.max_size" in js

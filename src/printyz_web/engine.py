@@ -42,7 +42,7 @@ def warm_up() -> bool:
 
         for sid in SHAPES:
             full_base_size(sid)
-        shape_preview({"shape": "heart", "size": 43, "content": "icon", "icon": "heart",
+        shape_preview({"shape": "heart", "size": 70, "content": "icon", "icon": "heart",
                        "keychain": {"enabled": True, "side": "top"}}, CustomerPolicy().to_dict(), {}, [])
     except Exception:  # noqa: BLE001 - warming up must never stop the site
         pass

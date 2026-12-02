@@ -26,12 +26,29 @@ let lastPreview = null;
 // between pages of the site, but a new visit to the link - or the link sent to someone else - starts fresh. Everything is validated against the shop's current options on load.
 const STORE = "printyz.clicker.design.v1";
 let currentStep = "text";
+// The design is kept in localStorage (it survives the phone browser recreating the tab - e.g. when the
+// phone switches between day and night mode) and in sessionStorage; the newest copy wins.
+function keep(key, text) {
+  for (const st of [() => localStorage, () => sessionStorage]) { try { st().setItem(key, text); } catch (e) { /* full / private */ } }
+}
+function recall(key) {
+  let best = null;
+  for (const st of [() => localStorage, () => sessionStorage]) {
+    try { const d = JSON.parse(st().getItem(key) || "null"); if (d && (!best || (d.t || 0) > (best.t || 0))) best = d; } catch (e) { /* ignore */ }
+  }
+  return best;
+}
+function forget(key) {
+  for (const st of [() => localStorage, () => sessionStorage]) { try { st().removeItem(key); } catch (e) { /* ignore */ } }
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) saveDesign(); });
+window.addEventListener("pagehide", () => saveDesign());
 function saveDesign() {
-  try { sessionStorage.setItem(STORE, JSON.stringify({ ...state, step: currentStep, t: Date.now() })); } catch (e) { /* private mode */ }
+  keep(STORE, JSON.stringify({ ...state, step: currentStep, t: Date.now() }));
 }
 function loadDesign() {
   try {
-    const d = JSON.parse(sessionStorage.getItem(STORE) || "null");
+    const d = recall(STORE);
     if (!d || Date.now() - (d.t || 0) > 60 * 24 * 3600 * 1000) return null;   // forget after 60 days
     return d;
   } catch (e) { return null; }
@@ -103,7 +120,7 @@ $("#undo").addEventListener("click", () => {
   const prev = JSON.parse(st.pop());
   try {
     sessionStorage.setItem(UNDO, JSON.stringify(st));
-    sessionStorage.setItem(STORE, JSON.stringify({ ...prev, step: currentStep, t: Date.now() }));
+    keep(STORE, JSON.stringify({ ...prev, step: currentStep, t: Date.now() }));
   } catch (e) { /* ignore */ }
   location.reload();
 });
@@ -205,7 +222,7 @@ $("#order-form").addEventListener("submit", async (ev) => {
         notes: f.notes.value, marketing: f.marketing.checked, terms: f.terms.checked } }) });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.detail || "השרת לא הצליח לקבל את ההזמנה כרגע. נסו שוב בעוד דקה.");
-    try { sessionStorage.removeItem(STORE); sessionStorage.removeItem(UNDO); } catch (e) { /* ignore */ }
+    try { forget(STORE); sessionStorage.removeItem(UNDO); } catch (e) { /* ignore */ }
     location.href = data.track_url;                                 // ordered: next design starts fresh
   } catch (e) {
     const msg = e.name === "AbortError" ? "השליחה לקחה יותר מדי זמן ולא הושלמה. נסו שוב."
@@ -317,7 +334,7 @@ async function init() {
   $("#size").addEventListener("input", (e) => { state.size_pct = +e.target.value; $("#size-out").textContent = `${e.target.value}%`; update(); });
   $("#reset-design").addEventListener("click", () => {
     if (!confirm("להתחיל עיצוב חדש? העיצוב הנוכחי יימחק.")) return;
-    try { sessionStorage.removeItem(STORE); sessionStorage.removeItem(UNDO); } catch (e) { /* ignore */ }
+    try { forget(STORE); sessionStorage.removeItem(UNDO); } catch (e) { /* ignore */ }
     location.reload();
   });
   committed = JSON.stringify(state);

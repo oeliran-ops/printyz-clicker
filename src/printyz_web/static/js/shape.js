@@ -18,7 +18,7 @@ const STORE = "printyz.shape.design.v2";
 
 let cfg = null;
 const state = {
-  shape: "heart", size: 43, content: "icon", icon: "heart", lines: ["שם"], font: null,
+  shape: "heart", size: 70, content: "icon", icon: "heart", lines: ["שם"], font: null,
   svg: "", svgName: "", svgSource: "", layerColors: [], colorCount: 0, detected: 0,
   scale_pct: 70, rotation: 0, offset_x: 0, offset_y: 0,
   colors: {}, keychain: { enabled: true, side: "top" }, kcOffset: 0, iconCat: null, bottomText: "",
@@ -27,12 +27,29 @@ let currentStep = "shape";
 const view = { exploded: false, show_switch: false, cut: false };
 
 // ------------------------------------------------------------------ memory (this visit only)
+// The design is kept in localStorage (it survives the phone browser recreating the tab - e.g. when the
+// phone switches between day and night mode) and in sessionStorage; the newest copy wins.
+function keep(key, text) {
+  for (const st of [() => localStorage, () => sessionStorage]) { try { st().setItem(key, text); } catch (e) { /* full / private */ } }
+}
+function recall(key) {
+  let best = null;
+  for (const st of [() => localStorage, () => sessionStorage]) {
+    try { const d = JSON.parse(st().getItem(key) || "null"); if (d && (!best || (d.t || 0) > (best.t || 0))) best = d; } catch (e) { /* ignore */ }
+  }
+  return best;
+}
+function forget(key) {
+  for (const st of [() => localStorage, () => sessionStorage]) { try { st().removeItem(key); } catch (e) { /* ignore */ } }
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) saveDesign(); });
+window.addEventListener("pagehide", () => saveDesign());
 function saveDesign() {
-  try { sessionStorage.setItem(STORE, JSON.stringify({ ...state, step: currentStep, t: Date.now() })); } catch (e) { /* full / private */ }
+  keep(STORE, JSON.stringify({ ...state, step: currentStep, t: Date.now() }));
 }
 function loadDesign() {
   try {
-    const d = JSON.parse(sessionStorage.getItem(STORE) || "null");
+    const d = recall(STORE);
     return d && Date.now() - (d.t || 0) < 60 * 24 * 3600 * 1000 ? d : null;
   } catch (e) { return null; }
 }
@@ -46,7 +63,7 @@ function restoreDesign(d) {                      // everything checked against t
   if (Array.isArray(d.lines)) state.lines = d.lines.map((x) => String(x).slice(0, 20)).slice(0, 3);
   if (!state.lines.length) state.lines = [""];
   if (cfg.fonts.some((f) => f.id === d.font)) state.font = d.font;
-  if (typeof d.svg === "string" && d.svg.length < 200000) {
+  if (typeof d.svg === "string" && d.svg.length < 800000) {
     state.svg = d.svg; state.svgName = String(d.svgName || ""); state.svgSource = d.svgSource === "image" ? "image" : "svg";
   }
   state.layerColors = Array.isArray(d.layerColors) ? d.layerColors.filter(okHex).slice(0, 4) : [];
@@ -366,8 +383,68 @@ async function pickColorCount(n) {
   }
 }
 
+// ------------------------------------------------------------------ colouring areas by hand
+let brush = null, paintKey = "", paintSvg = "";
+function layerHexes() {                                  // the colours the customer sees, layer by layer
+  return state.layerColors.length > 1 ? state.layerColors.slice() : [state.colors.content];
+}
+function paintStyle() {
+  return layerHexes().map((h, i) => `.pz-l${i} *{fill:${h}!important}`).join("");
+}
+async function renderPaint() {
+  const show = contentKind() === "svg" && !!state.svg && state.content !== "icon" && state.content !== "icon_text";
+  $("#paint-box").hidden = !show;
+  if (!show) return;
+  if (!brush || !cfg.colors.some((c) => c.hex === brush)) brush = cfg.colors[0].hex;
+  swatchRow($("#paint-colors"), cfg.colors, brush, (h) => { brush = h; renderPaint(); });
+  const key = state.svg.length + ":" + state.svg.slice(-200) + "|" + state.colorCount;
+  if (key !== paintKey) {
+    paintKey = key;
+    try {
+      const r = await fetch("/api/shape/paint", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ svg: state.svg, color_count: state.colorCount }) });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.detail || "שגיאה");
+      paintSvg = data.display;
+    } catch (e) { paintSvg = ""; paintKey = ""; }
+  }
+  const view = $("#paint-view");
+  view.innerHTML = paintSvg;
+  const svg = view.querySelector("svg");
+  if (!svg) return;
+  const st = document.createElementNS("http://www.w3.org/2000/svg", "style");
+  st.textContent = paintStyle();
+  svg.prepend(st);
+  svg.addEventListener("click", (e) => {
+    const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+    const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+    paintAt(p.x, p.y);
+  });
+}
+async function paintAt(x, y) {
+  const view = $("#paint-view");
+  view.classList.add("busy");
+  try {
+    const r = await fetch("/api/shape/paint", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ svg: state.svg, x, y, color: brush, colors: layerHexes(), color_count: state.colorCount }) });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || "שגיאה");
+    state.svg = data.svg; state.layerColors = data.colors || []; state.colorCount = 0;
+    state.detected = Math.max(1, state.layerColors.length);
+    if (!state.layerColors.length) state.colors.content = brush;      // the whole drawing is one colour now
+    paintKey = state.svg.length + ":" + state.svg.slice(-200) + "|0"; paintSvg = data.display;
+    renderLayerColors(); update(true);
+    $("#paint-msg").replaceChildren();
+  } catch (e) {
+    $("#paint-msg").replaceChildren(el("div", { class: "msg warn" }, String(e.message || e)));
+  } finally {
+    view.classList.remove("busy");
+  }
+}
+
 function renderLayerColors() {
   renderColorCount();
+  renderPaint();
   const multi = contentKind() === "svg" && state.layerColors.length > 1;
   $("#layer-box").hidden = !multi;
   $("#content-color-box").hidden = multi;
@@ -381,7 +458,7 @@ function renderLayerColors() {
 
 function renderColors() {
   swatchRow($("#c-plate"), cfg.colors, state.colors.plate, (h) => { state.colors.plate = h; update(); });
-  swatchRow($("#c-content"), cfg.colors, state.colors.content, (h) => { state.colors.content = h; update(); });
+  swatchRow($("#c-content"), cfg.colors, state.colors.content, (h) => { state.colors.content = h; renderPaint(); update(); });
   swatchRow($("#c-body"), cfg.colors, state.colors.body, (h) => { state.colors.body = h; update(); });
   const bottom = !!(cfg.features && cfg.features.bottom_text);
   $("#bottom-box").hidden = !bottom;
@@ -466,7 +543,7 @@ $("#order-form").addEventListener("submit", async (ev) => {
         phone: f.phone.value, notes: f.notes.value, marketing: f.marketing.checked, terms: f.terms.checked } }) });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.detail || "השרת לא הצליח לקבל את ההזמנה כרגע. נסו שוב בעוד דקה.");
-    try { sessionStorage.removeItem(STORE); } catch (e) { /* ignore */ }
+    try { forget(STORE); } catch (e) { /* ignore */ }
     location.href = data.track_url;
   } catch (e) {
     const msg = e.name === "AbortError" ? "השליחה לקחה יותר מדי זמן ולא הושלמה. נסו שוב."
@@ -568,6 +645,7 @@ async function init() {
   if (!cfg.shapes.some((s) => s.id === state.shape) && cfg.shapes.length) state.shape = cfg.shapes[0].id;
   if (!cfg.icons.some((i) => i.id === state.icon) && cfg.icons.length) state.icon = cfg.icons[0].id;
   const saved = loadDesign();
+  state.size = cfg.max_size;                       // a new design starts at the largest size
   if (saved) { restoreDesign(saved); if (typeof saved.step === "string") currentStep = saved.step; }
   document.head.append(el("style", { html: cfg.fonts.map((f) =>
     `@font-face{font-family:"${fontClass(f.id)}";src:url(/fonts/${encodeURIComponent(f.id)});font-display:swap}`).join("\n") }));
@@ -587,7 +665,7 @@ async function init() {
   $("#tab-keychain").hidden = !cfg.keychain;
   $("#reset-design").addEventListener("click", () => {
     if (!confirm("להתחיל עיצוב חדש? העיצוב הנוכחי יימחק.")) return;
-    try { sessionStorage.removeItem(STORE); } catch (e) { /* ignore */ }
+    try { forget(STORE); } catch (e) { /* ignore */ }
     location.reload();
   });
   renderAll();

@@ -5,6 +5,20 @@
   --accent:#FFAA33; --accent-d:#8F5200; --accent-ink:#111111; --accent-soft:#FFF3E0; --brand-dark:#0E0E0E; --ok:#1E7D3A; --warn:#9A5B00; --err:#B3261E;
   --radius:14px; --shadow:0 2px 10px rgba(20,30,50,.06);
 }
+
+/* Phones in dark mode: this site handles it itself - by staying light. Browsers that darken pages
+   on their own (e.g. Samsung Internet) skip pages that answer prefers-color-scheme: dark, so filament
+   colours and the 3D view look the same on a phone as on a computer. */
+@media (prefers-color-scheme: dark){
+  :root{
+    color-scheme:only light;   /* the brand colours and filament swatches must not be auto-darkened */
+    --bg:#F6F7F9; --panel:#FFFFFF; --text:#1F2328; --muted:#5F6B7A; --line:#E3E6EB;
+    --accent:#FFAA33; --accent-d:#8F5200; --accent-ink:#111111; --accent-soft:#FFF3E0; --brand-dark:#0E0E0E; --ok:#1E7D3A; --warn:#9A5B00; --err:#B3261E;
+    --radius:14px; --shadow:0 2px 10px rgba(20,30,50,.06);
+  }
+  html,body{background:var(--bg);color:var(--text)}
+}
+
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--text);font-family:"Rubik","Segoe UI",Arial,sans-serif;font-size:16px;line-height:1.5}
 a{color:var(--accent-d)}
@@ -188,3 +202,8 @@ h2.sec{font-size:18px}
 .kind svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .drop{border:2px dashed var(--line);border-radius:12px;padding:12px;text-align:center;color:var(--muted);display:grid;gap:8px;justify-items:center;margin:8px 0}
 .drop.over{border-color:var(--accent);background:#FFF8EE}
+
+/* colouring by hand: the drawing, tap an area */
+.paint-view{margin:10px 0;border:1px solid var(--line);border-radius:12px;background:#fff;padding:8px;cursor:crosshair}
+.paint-view svg{display:block;width:100%;height:auto;max-height:340px;touch-action:manipulation}
+.paint-view.busy{opacity:.55;pointer-events:none}

@@ -16,7 +16,8 @@ from .engine import _mesh_payload, customer_errors, fonts
 
 DEFAULT_BANDS = [[35, 15.0], [50, 20.0], [65, 25.0], [70, 30.0]]    # [up to size mm, price ILS]; keychain included
 CONTENTS = ("icon", "text", "svg", "none")
-MAX_SVG_BYTES = 200_000
+MAX_SVG_BYTES = 200_000        # an uploaded file
+MAX_DESIGN_SVG_BYTES = 800_000  # the design's drawing (a traced picture plus the areas the customer coloured)
 EXPLODE_NOTE = "התצוגה המפורקת מרימה את המשטח מעל הגוף רק לצורך ההמחשה."
 
 
@@ -152,7 +153,7 @@ def _vectorise_images(root) -> int:
     return skipped
 
 
-def clean_svg(text: str) -> str:
+def clean_svg(text: str, max_bytes: int = MAX_SVG_BYTES) -> str:
     """A safe, plain SVG drawing from what design programs export (Illustrator, Inkscape, Canva...).
     Their usual extras are cleaned instead of refused: the XML/DOCTYPE header, <style> classes (turned
     into fill colours), metadata, embedded pictures, scripts and event handlers. Refused only: entity
@@ -161,8 +162,9 @@ def clean_svg(text: str) -> str:
 
     if not isinstance(text, str) or not text.strip():
         raise ValueError("קובץ SVG ריק.")
-    if len(text.encode()) > MAX_SVG_BYTES:
-        raise ValueError("קובץ ה־SVG גדול מדי (עד 200KB).")
+    if len(text.encode()) > max_bytes:
+        raise ValueError("קובץ ה־SVG גדול מדי (עד 200KB)." if max_bytes == MAX_SVG_BYTES
+                         else "הציור מורכב מדי – בטלו כמה צביעות אחרונות.")
     low = text.lower()
     if "<svg" not in low:
         raise ValueError("זה לא קובץ SVG.")
@@ -331,7 +333,14 @@ def assign_filaments(colours: list, stock_hex: list[str]) -> dict:
     """{colour: filament hex}: the biggest colour first, each the closest-looking filament that no other
     colour has taken (only when the stock runs out do two colours share one)."""
     out, used = {}, set()
+    exact = {_rgb(h): h for h in stock_hex}
+    for c, _ in colours:                  # a colour that IS a filament (chosen by the customer) keeps it
+        if tuple(c) in exact:
+            out[c] = exact[tuple(c)]
+            used.add(out[c])
     for c, _ in sorted(colours, key=lambda t: -t[1]):
+        if c in out:
+            continue
         free = [h for h in stock_hex if h not in used] or stock_hex
         if not free:
             out[c] = "#%02X%02X%02X" % tuple(int(v) for v in c)
@@ -343,78 +352,15 @@ def assign_filaments(colours: list, stock_hex: list[str]) -> dict:
 
 
 def svg_color_layers(svg: str, stock: list[tuple[str, str]], limit: int = MAX_SVG_COLOURS) -> list[tuple[str, str]]:
-    """Split a (clean) SVG by fill colour: [(stock hex, layer SVG)] in paint order. Colours covering
-    less than MINOR_COLOUR_SHARE of the drawing (edge fringes of a traced logo) join the nearest real
-    colour first, so a two-colour logo stays two colours. Every colour becomes the nearest filament in
-    stock; more than MAX_SVG_COLOURS are merged into the closest of the largest ones. One colour -> a
-    single layer (the customer picks its colour as usual)."""
+    """Split a (clean) SVG by fill colour: [(stock hex, layer SVG)] in paint order (see _colour_plan).
+    One colour -> a single layer (the customer picks its colour as usual)."""
     import copy
     import xml.etree.ElementTree as ET
 
-    ET.register_namespace("", "http://www.w3.org/2000/svg")      # write plain <svg>, not <svg:svg>
-    ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
-    root = ET.fromstring(svg)
-    shapes, order = [], []                          # (element, rgb, area) in document (paint) order
-
-    def walk(el, fill, scale):
-        fill = _fill_of(el, fill)
-        scale = scale * _scale_of(el)
-        tag = el.tag.rsplit("}", 1)[-1]
-        if tag in ("defs", "clipPath", "mask", "style", "title", "desc", "metadata"):
-            return
-        if tag in _SHAPE_TAGS and fill != "none":
-            a, ln = _element_area(el)
-            shapes.append((el, _rgb(fill) or (0, 0, 0), a * scale, ln * scale ** 0.5))
-        for ch in el:
-            walk(ch, fill, scale)
-
-    walk(root, "#000000", 1.0)
-    if not shapes:
+    plan = _colour_plan(svg, stock, limit)
+    if plan is None:
         return [("", svg)]
-
-    def dist(a, b):
-        return sum((x - y) ** 2 for x, y in zip(a, b))
-
-    # 1. edge debris (a small share, thin slivers only) joins the nearest real colour
-    by_rgb: dict = {}
-    for _, c, a, ln in shapes:
-        x = by_rgb.setdefault(c, [0.0, 0.0])
-        x[0] += a
-        x[1] += ln
-    total = sum(a for a, _ in by_rgb.values())
-    span = (total ** 0.5) or 1.0                       # size of the drawing
-
-    def debris(c):
-        a, ln = by_rgb[c]
-        return a < total * MINOR_COLOUR_SHARE and 2 * a / max(ln, 1e-9) < span * DEBRIS_WIDTH
-
-    real = [c for c in by_rgb if not debris(c)] or [max(by_rgb, key=lambda c: by_rgb[c][0])]
-    own = [c if c in real else min(real, key=lambda r: dist(c, r)) for _, c, _, _ in shapes]
-    # 2. colours that look the same (a file's near-identical shades) are one colour
-    areas: dict = {}
-    for c, (_, _, a, _) in zip(own, shapes):
-        areas[c] = areas.get(c, 0.0) + a + 1e-9
-    distinct: list = []
-    for c in sorted(areas, key=lambda x: -areas[x]):
-        twin = next((d for d in distinct if _delta_e(c, d) < SAME_COLOUR_DE), None)
-        if twin is None:
-            distinct.append(c)
-        else:
-            areas[twin] += areas[c]
-    # 3. at most `limit` colours (the shop's limit or the customer's choice): the smallest join the
-    #    closest-looking kept colour
-    kept = sorted(distinct, key=lambda x: -areas[x])[:max(1, limit)]
-
-    def to_kept(c):
-        return min(kept, key=lambda d: _delta_e(c, d))
-
-    # 4. every kept colour gets its own filament - the closest-looking one not taken yet - so two
-    #    different colours of the picture never become one
-    assign = assign_filaments([(c, areas[c]) for c in kept], [h for _, h in stock if _rgb(h)])
-    mapped = [assign[to_kept(c)] for c in own]
-    for h in mapped:
-        if h not in order:
-            order.append(h)
+    root, mapped, order, _, _ = plan
     if len(order) == 1:
         return [(order[0], svg)]
     layers = []
@@ -442,6 +388,216 @@ def svg_color_layers(svg: str, stock: list[tuple[str, str]], limit: int = MAX_SV
     return layers
 
 
+def _colour_plan(svg: str, stock: list[tuple[str, str]], limit: int):
+    """How a drawing's colours become filaments: (root element, filament per shape element in paint
+    order, filaments in paint order, number of distinct colours before the limit) or None without
+    shapes. Colours covering less than MINOR_COLOUR_SHARE in thin slivers only (edge fringes of a traced
+    logo) join the nearest real colour; colours that look the same are one; at most `limit` colours
+    (the smallest join the closest kept one); each colour gets its own filament (assign_filaments)."""
+    import xml.etree.ElementTree as ET
+
+    ET.register_namespace("", "http://www.w3.org/2000/svg")      # write plain <svg>, not <svg:svg>
+    ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
+    root = ET.fromstring(svg)
+    shapes = []                                     # (element, rgb, area, outline) in paint order
+
+    def walk(el, fill, scale):
+        fill = _fill_of(el, fill)
+        scale = scale * _scale_of(el)
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag in ("defs", "clipPath", "mask", "style", "title", "desc", "metadata"):
+            return
+        if tag in _SHAPE_TAGS and fill != "none":
+            a, ln = _element_area(el)
+            shapes.append((el, _rgb(fill) or (0, 0, 0), a * scale, ln * scale ** 0.5))
+        for ch in el:
+            walk(ch, fill, scale)
+
+    walk(root, "#000000", 1.0)
+    if not shapes:
+        return None
+
+    def dist(a, b):
+        return sum((x - y) ** 2 for x, y in zip(a, b))
+
+    # 1. edge debris (a small share, thin slivers only) joins the nearest real colour
+    by_rgb: dict = {}
+    for _, c, a, ln in shapes:
+        x = by_rgb.setdefault(c, [0.0, 0.0])
+        x[0] += a
+        x[1] += ln
+    total = sum(a for a, _ in by_rgb.values())
+    span = (total ** 0.5) or 1.0                       # size of the drawing
+
+    pinned = {_rgb(h) for _, h in stock if _rgb(h)}     # colours the customer painted: never debris
+
+    def debris(c):
+        a, ln = by_rgb[c]
+        return c not in pinned and a < total * MINOR_COLOUR_SHARE and 2 * a / max(ln, 1e-9) < span * DEBRIS_WIDTH
+
+    real = [c for c in by_rgb if not debris(c)] or [max(by_rgb, key=lambda c: by_rgb[c][0])]
+    own = [c if c in real else min(real, key=lambda r: dist(c, r)) for _, c, _, _ in shapes]
+    # 2. colours that look the same (a file's near-identical shades) are one colour
+    areas: dict = {}
+    for c, (_, _, a, _) in zip(own, shapes):
+        areas[c] = areas.get(c, 0.0) + a + 1e-9
+    distinct: list = []
+    for c in sorted(areas, key=lambda x: -areas[x]):
+        twin = next((d for d in distinct if _delta_e(c, d) < SAME_COLOUR_DE), None)
+        if twin is None:
+            distinct.append(c)
+        else:
+            areas[twin] += areas[c]
+    # 3. at most `limit` colours (the shop's limit or the customer's choice): the smallest join the
+    #    closest-looking kept colour
+    kept = sorted(distinct, key=lambda x: (x not in pinned, -areas[x]))[:max(1, limit)]
+
+    def to_kept(c):
+        return min(kept, key=lambda d: _delta_e(c, d))
+
+    # 4. every kept colour gets its own filament - the closest-looking one not taken yet - so two
+    #    different colours of the picture never become one
+    assign = assign_filaments([(c, areas[c]) for c in kept], [h for _, h in stock if _rgb(h)])
+    mapped = [assign[to_kept(c)] for c in own]
+    order: list = []
+    for h in mapped:
+        if h not in order:
+            order.append(h)
+    return root, mapped, order, len(distinct), [e for e, _, _, _ in shapes]
+
+
+def _layer_xs(layer_svg: str):
+    """A colour layer as a Clipper cross-section in the SVG's own units (y flipped, transforms applied)."""
+    from printyz_clicker.geometry.shape_clicker import _sketch_xs
+    from printyz_clicker.geometry.symbols import svg_sketch
+
+    with tempfile.TemporaryDirectory() as td:
+        f = Path(td) / "layer.svg"
+        f.write_text(layer_svg, encoding="utf-8")
+        sk, _ = svg_sketch(str(f), normalise=False)
+    return _sketch_xs(sk) if sk.faces() else None
+
+
+def bake_colours(svg: str, stock: list[tuple[str, str]], limit: int, colours: list[str]) -> str:
+    """The drawing with every shape filled in the filament the customer sees for its layer (`colours`
+    in layer order; one colour for a one-colour drawing): what is painted next starts from exactly that."""
+    import re as _re
+    import xml.etree.ElementTree as ET
+
+    plan = _colour_plan(svg, stock, limit)
+    if plan is None or not colours:
+        return svg
+    root, mapped, order, _, elements = plan
+    for el, h in zip(elements, mapped):
+        i = order.index(h)
+        want = colours[i] if i < len(colours) and _rgb(colours[i]) else h
+        el.set("fill", want)
+        if el.get("style"):
+            el.set("style", _re.sub(r"fill\s*:[^;]*;?", "", el.get("style")))
+    return ET.tostring(root, encoding="unicode")
+
+
+def _drop_hidden(svg: str, stock: list[tuple[str, str]]) -> str:
+    """Remove the shapes of a colour that is painted over completely (it would still count as a colour)."""
+    import manifold3d as m
+    import xml.etree.ElementTree as ET
+
+    big = MAX_SVG_COLOURS * 4
+    layers = svg_color_layers(svg, stock, big)
+    if len(layers) < 2:
+        return svg
+    xs = [_layer_xs(t) for _, t in layers]
+    hidden = set()
+    for i, v in enumerate(xs):
+        above = [a for a in xs[i + 1:] if a is not None]
+        if v is None:
+            continue
+        vis = v - m.CrossSection.batch_boolean(above, m.OpType.Add) if above else v
+        eps = max(abs(b) for b in v.bounds()) / 800 or 1e-3     # edge slivers from sampling do not count
+        if vis.offset(-eps, m.JoinType.Miter).area() < v.area() * 1e-4:
+            hidden.add(layers[i][0])
+    if not hidden:
+        return svg
+    root, mapped, _, _, elements = _colour_plan(svg, stock, big)
+    parent = {c: p for p in root.iter() for c in p}
+    for el, h in zip(elements, mapped):
+        if h in hidden and el in parent:
+            parent[el].remove(el)
+    return ET.tostring(root, encoding="unicode")
+
+
+def paint_display(svg: str, stock: list[tuple[str, str]], limit: int) -> str:
+    """The drawing for the colouring screen: each colour layer in a group `pz-l<i>` (the page colours the
+    groups with the layer colours the customer picked)."""
+    import xml.etree.ElementTree as ET
+
+    layers = svg_color_layers(svg, stock, limit)
+    root = ET.fromstring(svg)
+    vb = root.get("viewBox") or f"0 0 {root.get('width', '100')} {root.get('height', '100')}"
+    try:                                     # show the drawing itself, not the file's empty margins
+        boxes = [v.bounds() for v in (_layer_xs(t) for _, t in layers) if v is not None and not v.is_empty()]
+        x0, x1 = min(b[0] for b in boxes), max(b[2] for b in boxes)
+        y0, y1 = -max(b[3] for b in boxes), -min(b[1] for b in boxes)
+        pad = max(x1 - x0, y1 - y0) * 0.03
+        vb = f"{x0 - pad:.2f} {y0 - pad:.2f} {x1 - x0 + 2 * pad:.2f} {y1 - y0 + 2 * pad:.2f}"
+    except (ValueError, IndexError):
+        pass
+    groups = []
+    for i, (_, layer) in enumerate(layers):
+        lr = ET.fromstring(layer)
+        inner = "".join(ET.tostring(ch, encoding="unicode") for ch in lr
+                        if ch.tag.rsplit("}", 1)[-1] not in ("defs", "style", "title", "desc", "metadata"))
+        groups.append(f'<g class="pz-l{i}">{inner}</g>')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" preserveAspectRatio="xMidYMid meet">'
+            f'{"".join(groups)}</svg>')
+
+
+def paint_region(svg: str, x: float, y: float, colour: str, stock: list[tuple[str, str]], limit: int,
+                 colours: list[str]) -> dict:
+    """The customer coloured the area at (x, y) (SVG units) in `colour`: the visible piece of the top
+    layer there - not what lies under it - is added over the drawing in that filament. Returns
+    {"svg", "colors", "display"}; ValueError when nothing is there or the colour limit would be passed."""
+    import manifold3d as m
+
+    if not _rgb(colour) or colour.upper() not in {h.upper() for _, h in stock}:
+        raise ValueError("הצבע הזה לא זמין.")
+    colour = next(h for _, h in stock if h.upper() == colour.upper())
+    svg = bake_colours(svg, stock, limit, colours)
+    layers = svg_color_layers(svg, stock, limit)
+    xs = [_layer_xs(t) for _, t in layers]
+    allx = [v for v in xs if v is not None]
+    if not allx:
+        raise ValueError("לא נמצא ציור.")
+    span = max(abs(b) for v in allx for b in v.bounds()) or 1.0
+    eps = span / 3000
+    probe = m.CrossSection.square((2 * eps, 2 * eps), center=True).translate((x, -y))
+    piece = None
+    for i in range(len(layers) - 1, -1, -1):               # the top layer first
+        if xs[i] is None:
+            continue
+        above = [v for v in xs[i + 1:] if v is not None]
+        visible = xs[i] - m.CrossSection.batch_boolean(above, m.OpType.Add) if above else xs[i]
+        if (visible ^ probe).area() <= 0:
+            continue
+        if layers[i][0].upper() == colour.upper():
+            return {"svg": svg, "colors": [h for h, _ in layers] if len(layers) > 1 else [],
+                    "display": paint_display(svg, stock, limit)}
+        piece = next((pc for pc in visible.decompose() if (pc ^ probe).area() > 0), None)
+        break
+    if piece is None:
+        raise ValueError("כאן אין ציור – לחצו על אזור צבוע בציור.")
+    d = " ".join("M" + " L".join(f"{px:.3f} {-py:.3f}" for px, py in poly) + " Z"
+                 for poly in piece.to_polygons() if len(poly) >= 3)
+    k = svg.rstrip().rfind("</svg>")
+    new = _drop_hidden(svg[:k] + f'<path fill="{colour}" fill-rule="evenodd" d="{d}"/>' + svg[k:], stock)
+    plan = _colour_plan(new, stock, MAX_SVG_COLOURS * 4)
+    if plan is not None and plan[3] > limit:
+        raise ValueError(f"בציור כבר יש {limit} צבעים – זה המקסימום. צבעו באחד הצבעים שכבר בציור.")
+    out = svg_color_layers(new, stock, limit)
+    return {"svg": new, "colors": [h for h, _ in out] if len(out) > 1 else [],
+            "display": paint_display(new, stock, limit)}
+
+
 def library_icons(lib: list[dict]) -> dict[str, dict]:
     """Owner-uploaded icons: {"custom:<id>": {name, category, svg}}."""
     return {f"custom:{i['id']}": i for i in lib or [] if i.get("id") and i.get("svg")}
@@ -457,7 +613,7 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
     shape = str(data.get("shape", "circle"))
     spec.shape = shape if shape in SHAPES or shape == "outline" else "circle"
     try:
-        spec.size = round(max(MIN_SIZE, min(MAX_SIZE, float(data.get("size", 35)))), 1)
+        spec.size = round(max(MIN_SIZE, min(MAX_SIZE, float(data.get("size", MAX_SIZE)))), 1)
     except (TypeError, ValueError):
         spec.size = 35.0
     content = str(data.get("content", "icon"))
@@ -488,7 +644,7 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
             spec.icon = "star"
     elif spec.content == "svg":
         try:
-            svg = clean_svg(data.get("svg", "")).replace("<!-- had-picture -->", "")
+            svg = clean_svg(data.get("svg", ""), MAX_DESIGN_SVG_BYTES).replace("<!-- had-picture -->", "")
         except ValueError as e:
             errors.append(str(e))
     if svg:
@@ -728,15 +884,19 @@ def svg_thumb(svg: str) -> str:
 MAX_IMAGE_BYTES = 6 * 1024 * 1024
 
 
-def trace_mask(mask, simplify: float = 0.6, min_area: float = 6.0) -> list[str]:
+def trace_mask(mask, simplify: float = 0.25, min_area: float = 24.0, smooth: float = 1.3) -> list[str]:
     """Outlines of the True pixels of a boolean image as SVG path data in pixel coordinates (y down),
-    holes kept (even-odd). Light smoothing, specks under `min_area` px² left out."""
+    holes kept (even-odd), specks under `min_area` px² left out. The outline is taken at sub-pixel
+    precision from a softened copy of the mask (Gaussian, `smooth` px): edges come out as smooth curves
+    like in the picture, not as pixel stair-steps."""
     import manifold3d as m
     import numpy as np
     from contourpy import contour_generator
     from PIL import Image, ImageFilter
 
     clean = Image.fromarray((mask * 255).astype(np.uint8)).filter(ImageFilter.MedianFilter(3))
+    if smooth > 0:
+        clean = clean.filter(ImageFilter.GaussianBlur(smooth))
     z = np.pad(np.asarray(clean).astype(float) / 255.0, 1)
     gen = contour_generator(z=z[::-1], fill_type="OuterOffset")      # flip: image rows go down
     loops = []
@@ -759,24 +919,28 @@ def trace_mask(mask, simplify: float = 0.6, min_area: float = 6.0) -> list[str]:
     return d
 
 
-IMAGE_PX = 400              # pictures are traced at this size (longer side)
+IMAGE_PX = 800              # pictures are traced at this size (longer side): fine curves and details
 IMAGE_COLOUR_GAP = 70.0    # RGB distance under which two picture colours are one colour
 IMAGE_MIN_SHARE = 0.03     # a picture colour covering less of the drawing joins the nearest colour
 
 
-def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False):
+def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False, prefer: bool = False):
     """The picture's colours by k-means over the drawing's pixels: (centres, labels), labels -1 outside
     the drawing. Without `exact` (the default: as many colours as the picture really has, at most k)
     close colours are merged, rare ones join the nearest, and so do edge fringes - the in-between
     shades that anti-aliasing paints along the border of two colours (thin, and between two others).
-    With `exact` the customer asked for k colours: only empty ones are dropped."""
+    With `exact` the customer asked for k colours: only empty ones are dropped. With `prefer` (the default
+    split of a picture) k colours are kept for detail, but a "colour" that is only noise, an edge fringe
+    or a duplicate of another is still dropped - a colour is never invented."""
     import numpy as np
 
     px = rgb[mask].astype(float)
     rng = np.random.default_rng(0)
     sample = px[rng.choice(len(px), min(len(px), 20000), replace=False)]
     centres = [sample[0]]
-    for _ in range(1, k):                                   # k-means++ start, deterministic
+    # start with more groups than wanted: grey edge shades get their own groups (and are dropped as
+    # fringes) instead of swallowing a small distinct colour such as a collar; then merge down to k
+    for _ in range(1, k + 3):                               # k-means++ start, deterministic
         d = np.min([((sample - c) ** 2).sum(1) for c in centres], axis=0)
         centres.append(sample[int(np.argmax(d))])
     c = np.array(centres)
@@ -791,8 +955,14 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False):
         return lab, labels
 
     def thickness(labels, i):
-        """Mean width of colour i in pixels (area / border length): fringes are 1-2 px wide."""
-        m = labels == i
+        """Mean width of colour i in pixels (area / border length): fringes are 1-2 px wide. Measured
+        after a 3x3 majority filter, like the traced result (stray single pixels do not count)."""
+        m0 = (labels == i).astype(np.int8)
+        pad = np.pad(m0, 1)
+        votes = sum(pad[dy:dy + m0.shape[0], dx:dx + m0.shape[1]] for dy in range(3) for dx in range(3))
+        m = votes >= 5
+        if not m.any():
+            return 0.0
         inner = m.copy()
         inner[1:, :] &= m[:-1, :]
         inner[:-1, :] &= m[1:, :]
@@ -816,9 +986,40 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False):
     while True:
         lab, labels = assign(c)
         share = np.bincount(lab, minlength=len(c)) / len(px)
+        def merge_closest():
+            nonlocal c
+            pairs = [(np.linalg.norm(c[a] - c[b]), a, b) for a in range(len(c)) for b in range(a + 1, len(c))]
+            _, a, b = min(pairs)
+            # the smaller of the two joins the bigger, whose colour stays exactly as in the picture
+            c = np.delete(c, b if share[a] >= share[b] else a, axis=0)
+
         if exact:
             if len(c) > 1 and share.min() == 0:
                 c = np.delete(c, int(np.argmin(share)), axis=0)
+                continue
+            fringe = [i for i in range(len(c)) if len(c) > k and thickness(labels, i) < 2.5 and between(i)]
+            if fringe:
+                c = np.delete(c, fringe[0], axis=0)
+                continue
+            if len(c) > k:
+                merge_closest()
+                continue
+            break
+        if prefer:
+            pairs = [(np.linalg.norm(c[a] - c[b]), a, b) for a in range(len(c)) for b in range(a + 1, len(c))]
+            dup = min(pairs) if pairs else None
+            if dup and dup[0] < 30:                          # the same colour twice
+                c = np.delete(c, dup[2], axis=0)
+                continue
+            if len(c) > 1 and share.min() < 0.004:           # scattered noise
+                c = np.delete(c, int(np.argmin(share)), axis=0)
+                continue
+            fringe = [i for i in range(len(c)) if len(c) > 2 and thickness(labels, i) < 2.5 and between(i)]
+            if fringe:
+                c = np.delete(c, fringe[0], axis=0)
+                continue
+            if len(c) > k:
+                merge_closest()
                 continue
             break
         pairs = [(np.linalg.norm(c[a] - c[b]), a, b) for a in range(len(c)) for b in range(a + 1, len(c))]
@@ -828,12 +1029,18 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False):
             c[a] = (c[a] * share[a] + c[b] * share[b]) / max(share[a] + share[b], 1e-9)
             c = np.delete(c, b, axis=0)
             continue
-        if len(c) > 1 and share.min() < IMAGE_MIN_SHARE:
-            c = np.delete(c, int(np.argmin(share)), axis=0)
+        # a rare colour goes unless it is a solid patch (a collar, an eye): noise and slivers are no colour
+        rare = [i for i in range(len(c)) if len(c) > 1 and (share[i] < 0.004 or (
+            share[i] < IMAGE_MIN_SHARE and thickness(labels, i) < 3.0))]
+        if rare:
+            c = np.delete(c, min(rare, key=lambda i: share[i]), axis=0)
             continue
         fringe = [i for i in range(len(c)) if len(c) > 2 and thickness(labels, i) < 2.5 and between(i)]
         if fringe:
             c = np.delete(c, fringe[0], axis=0)
+            continue
+        if len(c) > k:
+            merge_closest()
             continue
         break
     return c, labels
@@ -897,9 +1104,13 @@ def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]]
     rgb = np.asarray(Image.fromarray(rgb.astype(np.uint8)).filter(ImageFilter.MedianFilter(3))).astype(np.int16)
     # the picture's OWN colours (as many as it really has, at most the limit); each becomes its own
     # layer and gets its own filament later, so the result stays as close to the picture as possible
-    detected = len(_picture_colours(rgb, mask, limit)[0])
-    centres, labels = _picture_colours(rgb, mask, min(want, limit), exact=True) if want else \
-        _picture_colours(rgb, mask, limit)
+    # by default 3 colours (detail), or 4 when the picture really has 4 different colours
+    real = len(_picture_colours(rgb, mask, limit)[0])
+    if want:
+        centres, labels = _picture_colours(rgb, mask, min(want, limit), exact=True)
+    else:
+        centres, labels = _picture_colours(rgb, mask, min(limit, 4 if real >= 4 else 3), prefer=True)
+    detected = len(centres)
     # tidy the colour map: a 3x3 majority filter removes single stray pixels on colour edges
     lab_img = Image.fromarray((labels + 1).astype(np.uint8)).filter(ImageFilter.ModeFilter(3))
     labels = np.asarray(lab_img).astype(np.int16) - 1
@@ -908,7 +1119,7 @@ def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]]
     hexes = ["#%02X%02X%02X" % tuple(int(round(v)) for v in centres[i]) for i in order]
     # a very busy picture is simplified automatically (smaller specks left out, smoother outlines) -
     # the figure and its main details stay; only if even that is not enough is it refused
-    for min_area, smooth in ((6.0, 0.6), (20.0, 0.9), (50.0, 1.2), (120.0, 1.6)):
+    for min_area, smooth in ((24.0, 0.25), (80.0, 0.5), (200.0, 0.9), (480.0, 1.4)):
         paths, pieces = [], 0
         for n, i in enumerate(order):
             layer = mask if n == 0 else (labels == i)          # the whole figure first, details over it
@@ -928,6 +1139,8 @@ def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]]
     check_drawing(svg)
     layers = svg_color_layers(svg, stock, limit) if stock else [("", svg)]
     colours = [c for c, _ in layers] if len(layers) > 1 else []
+    if not want:
+        detected = max(1, len(colours))           # what the default split really gave
     # preview: the figure in the filament colours it will be printed in, on white
     out = np.full((h, w, 3), 255, dtype=np.uint8)
     fil = assign_filaments([(_rgb(hexes[n]), float((mask if n == 0 else labels == i).sum()))
