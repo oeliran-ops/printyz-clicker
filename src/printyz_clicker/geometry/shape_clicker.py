@@ -479,6 +479,33 @@ def _split_layers(layers: list, ckey: tuple, place, content) -> list:
         near = piece.offset(0.15, m.JoinType.Round, circular_segments=12)
         best = max(range(len(xs)), key=lambda k: (near ^ xs[k]).area())
         xs[best] = xs[best] + piece
+    # a colour line thinner than one printed line (e.g. the dark rim a picture's soft edge leaves around
+    # a white border) cannot be printed in its own colour: it joins the colour it lies against
+    r = MIN_COLOUR_LINE / 2
+    for i in range(len(xs)):
+        if xs[i].is_empty():
+            continue
+        thin = xs[i] - xs[i].offset(-r, m.JoinType.Round, circular_segments=16).offset(
+            r, m.JoinType.Round, circular_segments=16)
+        for piece in thin.decompose():
+            if piece.area() < 1e-4:
+                continue
+            near = piece.offset(0.15, m.JoinType.Round, circular_segments=12)
+            others = [k for k in range(len(xs)) if k != i and not xs[k].is_empty()]
+            touch = {k: (near ^ xs[k]).area() for k in others}
+            if not touch or max(touch.values()) <= 1e-6:
+                continue                     # nothing else around it: it stays (thickened as a drawing)
+            k = max(touch, key=touch.get)
+            xs[k] = xs[k] + piece
+            xs[i] = xs[i] - piece
+    # what moving pieces between colours leaves: crumbs and hair-thin slivers - no geometry can be made
+    # of them (degenerate faces), and they would not print anyway
+    eps = 0.01
+    for i in range(len(xs)):
+        if xs[i].is_empty():
+            continue
+        x = xs[i].offset(-eps, m.JoinType.Miter).offset(eps, m.JoinType.Miter)
+        xs[i] = m.CrossSection.compose([pc for pc in x.decompose() if pc.area() > 0.005]) if not x.is_empty() else x
     out = []
     for x in xs:
         sk = _from_xs(x.simplify(0.005)) if not x.is_empty() else None
@@ -486,6 +513,7 @@ def _split_layers(layers: list, ckey: tuple, place, content) -> list:
     return out
 
 
+MIN_COLOUR_LINE = 0.45   # mm: a colour line thinner than this joins the colour next to it (one nozzle line)
 OUTLINE_BORDER = 2.0     # button border around the content for the custom (outline) shape (mm)
 OUTLINE_CLOSING = 1.0    # how much gaps between letters are bridged (small = follows the font closely)
 OUTLINE_SMOOTH = 2.4     # x border: radius of the rounding that smooths bumps out of the contour

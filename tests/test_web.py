@@ -943,3 +943,26 @@ def test_dark_figure_on_black_background_keeps_its_colours():
         img.save(buf, fmt, **({"quality": q} if q else {}))
         results.append(sorted(image_to_svg(buf.getvalue(), False, stock, 4)["colors"]))
     assert results[0] == results[1] == results[2] == sorted(["#2B2B2B", "#F2F2F2", "#E67E22", "#6A1B9A"])
+
+
+def test_no_thin_dark_rim_around_a_sticker():
+    """The soft edge between a sticker's white border and a black background is not a colour of its own:
+    no thin dark ring is left around the drawing (it could not be printed)."""
+    import io
+
+    from PIL import Image, ImageDraw, ImageFilter
+
+    from printyz_web import shape as sh
+
+    im = Image.new("RGB", (1000, 1000), (0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.ellipse((200, 150, 800, 850), fill=(250, 250, 250))
+    d.ellipse((260, 210, 740, 790), fill=(30, 30, 30))
+    d.ellipse((420, 380, 580, 540), fill=(230, 130, 40))
+    buf = io.BytesIO()
+    im.filter(ImageFilter.GaussianBlur(1.5)).save(buf, "JPEG", quality=80)
+    stock = [("w", "#F2F2F2"), ("k", "#2B2B2B"), ("o", "#E67E22")]
+    r = sh.image_to_svg(buf.getvalue(), False, stock, 4)
+    black = dict(sh.svg_color_layers(r["svg"], stock))["#2B2B2B"]
+    pieces = [pc for pc in sh._layer_xs(black).decompose() if pc.area() > 50]
+    assert len(pieces) == 1                       # the body only - no ring around the white border

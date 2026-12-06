@@ -321,6 +321,37 @@ def _scale_of(el) -> float:
 SAME_COLOUR_DE = 10.0     # colours closer than this (CIE76 Delta E) look the same
 
 
+def _absorb_rim(labels, mask, width: int = 3):
+    """A thin rim of another colour along the drawing's outer edge - the soft transition into the
+    background a picture leaves (e.g. a dark line around a sticker's white border) - takes the colour
+    just inside it. A real, wide outline (thicker than `width` px) stays."""
+    import numpy as np
+    from scipy import ndimage
+
+    inner = ndimage.binary_erosion(mask, iterations=width)
+    band = mask & ~inner
+    if not band.any() or not inner.any():
+        return labels
+    out = labels.copy()
+    # the colour just inside: of the nearest pixel that is deeper than the rim
+    _, (iy, ix) = ndimage.distance_transform_edt(~inner, return_indices=True)
+    inside = labels[iy, ix]
+    for c in np.unique(labels[band]):
+        if c < 0:
+            continue
+        comp, n = ndimage.label(labels == c)
+        for k in range(1, n + 1):
+            part = comp == k
+            if not (part & band).any():
+                continue
+            in_band = (part & band).sum()
+            if in_band < 0.85 * part.sum():          # mostly inside the drawing: a real area, kept
+                continue
+            sel = part & band
+            out[sel] = np.where(inside[sel] >= 0, inside[sel], out[sel])
+    return out
+
+
 def _background(rgb):
     """The picture's background: pixels close to the corners' colour AND connected to the picture's edge
     (a flood fill from outside). A dark figure on a dark background keeps its own dark parts - only
@@ -1269,6 +1300,7 @@ def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]]
     lab_img = Image.fromarray((labels + 1).astype(np.uint8)).filter(ImageFilter.ModeFilter(3))
     labels = np.asarray(lab_img).astype(np.int16) - 1
     labels[~mask] = -1
+    labels = _absorb_rim(labels, mask)
     order = sorted(range(len(centres)), key=lambda i: -(labels == i).sum())
     hexes = ["#%02X%02X%02X" % tuple(int(round(v)) for v in centres[i]) for i in order]
     # a very busy picture is simplified automatically (smaller specks left out, smoother outlines) -
