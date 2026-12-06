@@ -479,25 +479,29 @@ def _split_layers(layers: list, ckey: tuple, place, content) -> list:
         near = piece.offset(0.15, m.JoinType.Round, circular_segments=12)
         best = max(range(len(xs)), key=lambda k: (near ^ xs[k]).area())
         xs[best] = xs[best] + piece
-    # a colour line thinner than one printed line (e.g. the dark rim a picture's soft edge leaves around
-    # a white border) cannot be printed in its own colour: it joins the colour it lies against
+    # a colour line thinner than one printed line on the drawing's OUTER edge (the dark rim a picture's
+    # soft edge leaves around a white border) is not part of the design: it joins the colour it lies
+    # against. Lines inside the drawing (an outline around a paw) are part of it and stay as drawn.
     r = MIN_COLOUR_LINE / 2
+    jt = m.JoinType.Round
+    edge = content - content.offset(-0.3, jt, circular_segments=16)          # the drawing's outer rim
     for i in range(len(xs)):
         if xs[i].is_empty():
             continue
-        thin = xs[i] - xs[i].offset(-r, m.JoinType.Round, circular_segments=16).offset(
-            r, m.JoinType.Round, circular_segments=16)
+        thin = xs[i] - xs[i].offset(-r, jt, circular_segments=16).offset(r, jt, circular_segments=16)
         for piece in thin.decompose():
             if piece.area() < 1e-4:
                 continue
-            near = piece.offset(0.15, m.JoinType.Round, circular_segments=12)
             others = [k for k in range(len(xs)) if k != i and not xs[k].is_empty()]
-            touch = {k: (near ^ xs[k]).area() for k in others}
-            if not touch or max(touch.values()) <= 1e-6:
-                continue                     # nothing else around it: it stays (thickened as a drawing)
-            k = max(touch, key=touch.get)
-            xs[k] = xs[k] + piece
-            xs[i] = xs[i] - piece
+            on_edge = (piece ^ edge).area() > 0.3 * piece.area()
+            if on_edge:
+                near = piece.offset(0.15, jt, circular_segments=12)
+                touch = {k: (near ^ xs[k]).area() for k in others}
+                if not touch or max(touch.values()) <= 1e-6:
+                    continue
+                k = max(touch, key=touch.get)
+                xs[k] = xs[k] + piece
+                xs[i] = xs[i] - piece
     # what moving pieces between colours leaves: crumbs and hair-thin slivers - no geometry can be made
     # of them (degenerate faces), and they would not print anyway
     eps = 0.01
