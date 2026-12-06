@@ -408,7 +408,7 @@ def test_shape_config_lists_shapes_icons_and_bands(client):
     cfg = client.get("/api/shape/config").json()
     ids = {s["id"] for s in cfg["shapes"]}
     assert {"circle", "heart", "star", "magen_david"} <= ids
-    assert any(c["id"] == "holidays" and "chanukiah" in c["icons"] for c in cfg["icon_categories"])
+    assert any(c["id"] == "hanukkah" and {"chanukiah", "dreidel", "sufganiya"} <= set(c["icons"]) for c in cfg["icon_categories"])
     assert cfg["bands"][0] == [35, 15.0] and cfg["min_size"] == 20 and cfg["max_size"] == 70
 
 
@@ -914,3 +914,32 @@ def test_painted_picture_builds(client):
     legends = {x["color"] for x in out["parts"] if x["role"] == "legend"}
     assert legends and (legends == set(pr["colors"]) or not pr["colors"])    # one colour: the page sets it
     assert sh.MAX_DESIGN_SVG_BYTES > len(pr["svg"])
+
+
+def test_dark_figure_on_black_background_keeps_its_colours():
+    """A sticker on a black background (like a phone's JPG): the black body inside the white border is
+    not background; its grey shading is the same black; the small purple collar and the tan paws are
+    their own colours - whatever the file's format."""
+    import io
+
+    from PIL import Image, ImageDraw, ImageFilter
+
+    from printyz_web.shape import image_to_svg
+
+    im = Image.new("RGB", (1200, 900), (0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.ellipse((330, 120, 870, 800), fill=(250, 250, 250))                 # the sticker's white border
+    d.ellipse((380, 170, 820, 750), fill=(30, 30, 30))                    # black body
+    d.ellipse((520, 300, 700, 520), fill=(62, 62, 62))                    # grey shading on the body
+    d.rectangle((440, 300, 760, 330), fill=(95, 45, 120))                 # purple collar
+    d.ellipse((420, 620, 540, 720), fill=(195, 140, 70))                  # tan paws
+    d.ellipse((640, 640, 760, 730), fill=(195, 140, 70))
+    stock = [("w", "#F2F2F2"), ("k", "#2B2B2B"), ("g", "#A0A0A0"), ("o", "#E67E22"), ("p", "#6A1B9A"),
+             ("s", "#EBC9A0"), ("b", "#8D6E63")]
+    results = []
+    for fmt, q in (("JPEG", 90), ("JPEG", 55), ("PNG", None)):
+        buf = io.BytesIO()
+        img = im.filter(ImageFilter.GaussianBlur(1.2))
+        img.save(buf, fmt, **({"quality": q} if q else {}))
+        results.append(sorted(image_to_svg(buf.getvalue(), False, stock, 4)["colors"]))
+    assert results[0] == results[1] == results[2] == sorted(["#2B2B2B", "#F2F2F2", "#E67E22", "#6A1B9A"])

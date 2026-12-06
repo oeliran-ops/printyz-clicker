@@ -171,6 +171,8 @@ class ShapeSpec:
     keychain_side: str = "top"
     keychain_offset: float = 0.0         # mm along the side from its middle: + = right (top / bottom side)
                                          # or up (left / right side); kept on the shape's edge
+    text_scale_pct: float = 60.0         # icon + text: the text block's height, % of the picture's height
+    line_colors: list = field(default_factory=list)   # text lines: a filament each ("" = content_color)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -192,6 +194,17 @@ LINE_GAP = 1.4          # gap between stacked lines, in font units (font size 10
 def _text_sketch(spec: ShapeSpec) -> Sketch | None:
     """The text lines stacked top to bottom, each centred, LINE_GAP apart measured on the real glyphs
     (so every font gets the same tight, even spacing - no tall gap between the lines)."""
+    parts = _text_lines(spec)
+    if not parts:
+        return None
+    sk = Sketch()
+    for one in parts:
+        sk += one
+    return Sketch(sk.faces())
+
+
+def _text_lines(spec: ShapeSpec) -> list:
+    """The text lines, each its own sketch, already stacked (the union is _text_sketch)."""
     lines = [ln.strip() for ln in spec.text.strip().splitlines() if ln.strip()][:3]
     parts = []
     for ln in lines:
@@ -199,14 +212,12 @@ def _text_sketch(spec: ShapeSpec) -> Sketch | None:
                                   align=(Align.CENTER, Align.CENTER)))
         if one is not None and one.faces():
             parts.append(Sketch(one.faces()))
-    if not parts:
-        return None
-    sk, y = Sketch(), 0.0
+    out, y = [], 0.0
     for one in parts:
         bb = one.bounding_box()
-        sk += Pos(-bb.center().X, y - bb.max.Y) * one
+        out.append(Sketch((Pos(-bb.center().X, y - bb.max.Y) * one).faces()))
         y -= bb.size.Y + LINE_GAP
-    return Sketch(sk.faces())
+    return out
 
 
 def _norm(sk: Sketch, ref: Sketch) -> Sketch:
@@ -266,21 +277,44 @@ def content_sketch(spec: ShapeSpec) -> tuple[Sketch | None, list[str]]:
 
 
 def _content_sketch(spec: ShapeSpec) -> tuple[Sketch | None, list[str]]:
+    parts, warnings = content_parts(spec)
+    if not parts:
+        return None, warnings
+    sk = Sketch()
+    for _, one in parts:
+        sk += one
+    return Sketch(sk.faces()), warnings
+
+
+def content_parts(spec: ShapeSpec) -> tuple[list, list[str]]:
+    """[("picture" | "line", sketch)] in the content's own frame (their union is content_sketch): each
+    text line apart, so it can be printed in its own colour. Icon + text: the text block is
+    text_scale_pct of the picture's height (smaller than the picture by default). Cached."""
+    return _cached(("parts",) + _content_key(spec), lambda: _content_parts(spec))
+
+
+def _content_parts(spec: ShapeSpec) -> tuple[list, list[str]]:
     if spec.content == "text":
-        return (_text_sketch(spec) if spec.text.strip() else None), []
+        return ([("line", x) for x in _text_lines(spec)] if spec.text.strip() else []), []
     pic, warnings = _picture_sketch(spec)
-    if pic is None or not (spec.with_text and spec.text.strip()):
-        return pic, warnings
-    txt = _text_sketch(spec)
-    if txt is None:
-        return pic, warnings
-    pb, tb = pic.bounding_box(), txt.bounding_box()
-    pic = Sketch(pic.scale(13.0 / max(pb.size.X, pb.size.Y)).faces())        # picture ~1.3 text lines high
+    if pic is None:
+        return [], warnings
+    lines = _text_lines(spec) if spec.with_text and spec.text.strip() else []
+    if not lines:
+        return [("picture", pic)], warnings
     pb = pic.bounding_box()
+    pic = Sketch(pic.scale(20.0 / max(pb.size.X, pb.size.Y)).faces())
+    pb = pic.bounding_box()
+    top = max(x.bounding_box().max.Y for x in lines)
+    bottom = min(x.bounding_box().min.Y for x in lines)
+    left = min(x.bounding_box().min.X for x in lines)
+    right = max(x.bounding_box().max.X for x in lines)
+    k = pb.size.Y * min(max(spec.text_scale_pct, 30.0), 120.0) / 100.0 / max(top - bottom, 1e-6)
     gap = 2.5
     pic = Pos(-pb.center().X, -pb.min.Y + gap / 2) * pic
-    txt = Pos(-tb.center().X, -tb.max.Y - gap / 2) * txt
-    return Sketch((pic + txt).faces()), warnings
+    cx = (left + right) / 2
+    lines = [Sketch((Pos(-cx * k, -top * k - gap / 2) * x.scale(k)).faces()) for x in lines]
+    return [("picture", Sketch(pic.faces()))] + [("line", x) for x in lines], warnings
 
 
 PLACED_FIT = [0.0]       # design size (%) actually used by the last place_content (after fitting)
@@ -454,6 +488,7 @@ def _split_layers(layers: list, ckey: tuple, place, content) -> list:
 
 OUTLINE_BORDER = 2.0     # button border around the content for the custom (outline) shape (mm)
 OUTLINE_CLOSING = 1.0    # how much gaps between letters are bridged (small = follows the font closely)
+OUTLINE_SMOOTH = 2.4     # x border: radius of the rounding that smooths bumps out of the contour
 OUTLINE_MIN_CONTENT = 16.0   # the content's shorter side at least this (mm), so it covers the switch
 OUTLINE_GROW = OUTLINE_BORDER + SHAPE_CLICKER.wall + SHAPE_CLICKER.gap   # content edge -> base edge
 
@@ -472,7 +507,7 @@ def outline_params(spec: ShapeSpec, base: Sketch, size: float) -> tuple[float, f
         k = (size - 2 * (border + wg)) / longest
         border = min(3.2, max(1.6, 0.17 * unit_h * k))
     k = (size - 2 * (border + wg)) / longest
-    return k, border, 1.3 * border
+    return k, border, 2.0 * border
 
 
 def outline_shape(spec: ShapeSpec, size: float) -> tuple[Sketch, list[str]]:
@@ -562,7 +597,18 @@ def _grow_outline(sk: Sketch, border: float, foot: float, closing: float) -> Ske
     sq = (foot - 2 * border) / 2                # grown by `border` below, it covers the body footprint
     xs = xs + m.CrossSection.square((2 * sq, 2 * sq), center=True)
     xs = xs.offset(border + closing, m.JoinType.Round, circular_segments=40)
-    xs = xs.offset(-closing, m.JoinType.Round, circular_segments=40).simplify(0.05)
+    xs = xs.offset(-closing, m.JoinType.Round, circular_segments=40)
+    # smooth, even contour: an opening rounds off the bumps that letter tops and candle tips push out
+    # (never thinner than the border - the content stays covered: only what lies outside border + the
+    # rounding radius around the content is removed, and the content's own offset is added back)
+    smooth = OUTLINE_SMOOTH * border
+    soft = xs.offset(-smooth, m.JoinType.Round, circular_segments=40).offset(smooth, m.JoinType.Round,
+                                                                             circular_segments=40)
+    bridge = 2.5 * border                      # the margin is bridged across the gaps between letters too
+    keep = _to_xs(sk).offset(max(border * 0.75, EDGE_MARGIN + 0.1) + bridge, m.JoinType.Round,
+                             circular_segments=40).offset(-bridge, m.JoinType.Round, circular_segments=40)
+    xs = (soft + keep).offset(border * 0.3, m.JoinType.Round, circular_segments=40).offset(
+        -border * 0.3, m.JoinType.Round, circular_segments=40).simplify(0.05)
     return _from_xs(xs)
 
 
@@ -636,7 +682,8 @@ def _content_key(spec: ShapeSpec) -> tuple:
     for f in spec.svg_layers:
         with open(f, "rb") as fh:
             svg += fh.read()
-    return (spec.content, spec.with_text, spec.icon, hash(svg), spec.text, spec.font_path)
+    return (spec.content, spec.with_text, spec.icon, hash(svg), spec.text, spec.font_path,
+            round(spec.text_scale_pct, 1) if spec.with_text else 0)
 
 
 def plate_outline(spec: ShapeSpec) -> tuple[Sketch, list[str]]:
@@ -700,6 +747,20 @@ def add_content(spec: ShapeSpec, style, outline: Sketch, button):
     return button, combined, warnings
 
 
+def part_colours(spec: ShapeSpec, kinds: list) -> list:
+    """The filament of each content part: the picture in content_color, line i in line_colors[i]
+    (empty / missing = content_color)."""
+    out, li = [], 0
+    for kind in kinds:
+        if kind == "line":
+            c = spec.line_colors[li] if li < len(spec.line_colors) and spec.line_colors[li] else spec.content_color
+            out.append(c)
+            li += 1
+        else:
+            out.append(spec.content_color)
+    return out
+
+
 def _strip_colours(r):
     button, inlays, warnings = r
     return button, [x for _, x in inlays], warnings, PLACED_FIT[0]
@@ -720,6 +781,12 @@ def content_inlays(spec: ShapeSpec, style, outline: Sketch, button):
         placed, _ = place_content(spec, btn, layers)
         cols = list(spec.layer_colors) + [spec.content_color] * len(placed)
         parts = [(cols[i], lay) for i, lay in enumerate(placed) if lay.faces()]
+    else:
+        pieces, _ = content_parts(spec)
+        if len(pieces) > 1:                  # picture and text lines: each its own inlay (own colour)
+            placed, _ = place_content(spec, btn, [x for _, x in pieces])
+            cols = part_colours(spec, [kind for kind, _ in pieces])
+            parts = [(cols[i], lay) for i, lay in enumerate(placed) if lay.faces()]
     inlays = [(c, Pos(0, 0, h - INLAY_DEPTH) * extrude(x, INLAY_DEPTH)) for c, x in parts]
     cut = button - Pos(0, 0, h - INLAY_DEPTH) * extrude(content, INLAY_DEPTH + 0.5)
     solids = cut.solids()
@@ -902,7 +969,12 @@ def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
                                                         round(spec.offset_y, 2), round(spec.rotation, 2))
         plate, solids, warns, fit = _cached(ikey, lambda: _strip_colours(content_inlays(spec, res.style, outline, button)))
         res.fitted_scale_pct = fit if spec.shape != "outline" else None
-        cols = (list(spec.layer_colors) + [spec.content_color] * len(solids)) if len(solids) > 1 else [spec.content_color]
+        if len(solids) > 1 and spec.content == "svg" and len(spec.svg_layers) > 1:
+            cols = list(spec.layer_colors) + [spec.content_color] * len(solids)
+        elif len(solids) > 1:
+            cols = part_colours(spec, [kind for kind, _ in content_parts(spec)[0]]) + [spec.content_color] * len(solids)
+        else:
+            cols = [spec.content_color]
         inlays = [(cols[i], x) for i, x in enumerate(solids)]
         base, base_text = _cached(("base", spec.keychain, spec.keychain_side, round(spec.keychain_offset, 2), spec.bottom_text,
                                    spec.bottom_font_path) + key,

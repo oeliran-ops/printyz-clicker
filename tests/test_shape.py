@@ -203,3 +203,43 @@ def test_keychain_defaults_to_the_middle_of_the_top_and_moves_with_the_slider(fo
                                          keychain_offset=5), fonts)
     hl = _tab_hole(_part(left, "body").solid)
     assert hl.X < 0 and hl.Y == pytest.approx(5, abs=0.3)            # on the left, moved up
+
+
+NEW_ICONS = ["chanukiah_round", "chanukiah_oil", "chanukiah_flames", "dreidel_spin", "dreidel_gimel", "sufganiya",
+             "sufganiya_plate", "oil_jug", "gelt", "candle", "gift", "cake", "balloon", "flower", "butterfly", "rocket",
+             "anchor", "coffee", "icecream", "rainbow", "bulb"]
+
+
+@pytest.mark.parametrize("icon", NEW_ICONS)
+def test_new_icons_print(icon):
+    """Every new icon: valid geometry, printable at a small size (no detail under the printed line)."""
+    from printyz_clicker.geometry.lettering import min_detail_mm
+    from printyz_clicker.geometry.symbols import SYMBOL_CATEGORIES, symbol_sketch
+
+    sk = symbol_sketch(icon)
+    assert sk.faces() and all(f.is_valid for f in sk.faces())
+    bb = sk.bounding_box()
+    assert min_detail_mm(sk.scale(25 / max(bb.size.X, bb.size.Y))) >= 0.5
+    assert any(icon in ids for _, ids in SYMBOL_CATEGORIES.values())
+    plate, inlay, _ = shape_cap(ShapeSpec(shape="circle", size=40, content="icon", icon=icon))
+    assert plate.is_valid and inlay is not None
+
+
+def test_text_is_smaller_than_the_icon_and_each_line_has_its_colour(fonts, font_path):
+    from printyz_clicker.geometry.shape_clicker import content_parts
+
+    spec = ShapeSpec(shape="outline", size=60, content="icon", icon="chanukiah", with_text=True, text="חנוכה\nשמח",
+                     font_path=font_path, line_colors=["#F2F2F2", ""])
+    parts, _ = content_parts(spec)
+    pic = next(sk for kind, sk in parts if kind == "picture").bounding_box()
+    lines = [sk.bounding_box() for kind, sk in parts if kind == "line"]
+    block = max(b.max.Y for b in lines) - min(b.min.Y for b in lines)
+    assert len(lines) == 2 and block == pytest.approx(0.6 * pic.size.Y, rel=0.02)     # 60 % by default
+    import dataclasses
+
+    big, _ = content_parts(dataclasses.replace(spec, text_scale_pct=100))
+    bl = [sk.bounding_box() for kind, sk in big if kind == "line"]
+    assert max(b.max.Y for b in bl) - min(b.min.Y for b in bl) == pytest.approx(pic.size.Y, rel=0.02)
+    res = build_shape_clicker(spec, fonts)
+    assert res.ok and validate(res).passed
+    assert [p.color for p in res.parts if p.role == "legend"] == [spec.content_color, "#F2F2F2", spec.content_color]

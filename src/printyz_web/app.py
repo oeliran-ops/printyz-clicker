@@ -305,19 +305,39 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                 "features": db.get("shape_features", {}),
                 "max_colours": shape.max_colours(db.get("shape_features", {}))}
 
+    picture_dir = s.data_dir / "pictures"           # customers' uploaded pictures, kept 30 days so a
+    picture_dir.mkdir(parents=True, exist_ok=True)   # later "number of colours" works after a reload too
+
     @app.post("/api/shape/image")
-    async def api_shape_image(request: Request, file: UploadFile = File(...), invert: str = Form(""),
-                              color_count: str = Form("")):
+    async def api_shape_image(request: Request, file: UploadFile | None = File(None), invert: str = Form(""),
+                              color_count: str = Form(""), image_id: str = Form("")):
         """A customer's picture -> an SVG drawing in its own colours (as many as it really has, up to the
-        shop's limit; or the number the customer picked), background removed, shown before use."""
-        data = await file.read(shape.MAX_IMAGE_BYTES + 1)
+        shop's limit; or the number the customer picked), background removed, shown before use. A picture
+        uploaded before is traced again by its `image_id` (no upload needed)."""
+        import hashlib
+
+        if file is not None:
+            data = await file.read(shape.MAX_IMAGE_BYTES + 1)
+            image_id = hashlib.sha256(data).hexdigest()[:24]
+            if len(data) <= shape.MAX_IMAGE_BYTES:
+                now = time.time()
+                for old in picture_dir.glob("pic-*.bin"):
+                    if now - old.stat().st_mtime > 30 * 24 * 3600:
+                        old.unlink(missing_ok=True)
+                (picture_dir / f"pic-{image_id}.bin").write_bytes(data)
+        else:
+            f = picture_dir / f"pic-{''.join(ch for ch in image_id if ch in '0123456789abcdef')[:24]}.bin"
+            if not image_id or not f.exists():
+                raise HTTPException(400, "התמונה המקורית כבר לא שמורה – העלו אותה שוב במסך 'עיצוב'.")
+            data = f.read_bytes()
         stock = [(c.name, c.hex) for c in policy().stock_colors()]
         limit = shape.max_colours(db.get("shape_features", {}))
         want = shape.wanted_colours({"color_count": color_count}, limit)
         try:
-            return await in_pool(shape.image_to_svg, data, invert == "1", stock, limit, want)
+            out = await in_pool(shape.image_to_svg, data, invert == "1", stock, limit, want)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
+        return out | {"image_id": image_id}
 
     @app.post("/api/shape/svg")
     async def api_shape_svg(request: Request):

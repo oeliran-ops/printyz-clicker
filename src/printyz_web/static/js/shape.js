@@ -19,7 +19,8 @@ const STORE = "printyz.shape.design.v2";
 let cfg = null;
 const state = {
   shape: "heart", size: 70, content: "icon", icon: "heart", lines: ["שם"], font: null,
-  svg: "", svgName: "", svgSource: "", layerColors: [], colorCount: 0, detected: 0,
+  svg: "", svgName: "", svgSource: "", layerColors: [], colorCount: 0, detected: 0, imageId: "",
+  text_scale: 60, lineColors: [],
   scale_pct: 70, rotation: 0, offset_x: 0, offset_y: 0,
   colors: {}, keychain: { enabled: true, side: "top" }, kcOffset: 0, iconCat: null, bottomText: "",
 };
@@ -69,6 +70,9 @@ function restoreDesign(d) {                      // everything checked against t
   state.layerColors = Array.isArray(d.layerColors) ? d.layerColors.filter(okHex).slice(0, 4) : [];
   state.colorCount = Math.max(0, Math.min(4, Math.round(+d.colorCount) || 0));
   state.detected = Math.max(0, Math.min(4, Math.round(+d.detected) || 0));
+  if (typeof d.imageId === "string") state.imageId = d.imageId.replace(/[^0-9a-f]/g, "").slice(0, 24);
+  if (Number.isFinite(+d.text_scale)) state.text_scale = Math.max(30, Math.min(120, +d.text_scale));
+  state.lineColors = Array.isArray(d.lineColors) ? d.lineColors.map((h) => (okHex(h) ? h : "")).slice(0, 3) : [];
   for (const k of ["scale_pct", "rotation", "offset_x", "offset_y"]) if (Number.isFinite(+d[k])) state[k] = +d[k];
   for (const w of ["plate", "content", "body", "bottom"]) if (d.colors && okHex(d.colors[w])) state.colors[w] = d.colors[w];
   if (d.colors && d.colors.plate === "auto") state.colors.plate = "auto";
@@ -136,6 +140,7 @@ function design() {
   return { shape: state.shape, size: state.size, content: contentKind(), with_text: state.content === "icon_text",
     icon: state.icon, text: state.lines.join("\n"), font: state.font,
     svg: contentKind() === "svg" ? state.svg : "", layer_colors: state.layerColors, color_count: state.colorCount,
+    text_scale: state.text_scale, line_colors: state.lineColors,
     svg_source: contentKind() === "svg" ? state.content : "",
     scale_pct: state.scale_pct, rotation: state.rotation, offset_x: state.offset_x, offset_y: state.offset_y,
     colors: state.colors, keychain: { ...state.keychain, offset: state.kcOffset }, show_switch: view.show_switch,
@@ -299,6 +304,7 @@ function renderContent() {
   $("#c-text").hidden = !(c === "text" || c === "icon_text");
   $("#c-image").hidden = c !== "image";
   $("#c-svg").hidden = c !== "svg";
+  $("#text-scale-box").hidden = c !== "icon_text";
   $("#c-none").hidden = c !== "none";
   $("#img-name").textContent = c === "image" && state.svgName ? `תמונה: ${state.svgName}` : "";
   $("#svg-name").textContent = c === "svg" && state.svgName ? `קובץ: ${state.svgName}` : "";
@@ -346,10 +352,11 @@ function renderLines() {
       inp.addEventListener("input", () => {
         state.lines[i] = inp.value;
         for (const other of $$(`input[aria-label="שורה ${i + 1}"]`)) if (other !== inp) other.value = inp.value;
-        renderFonts(); update();
+        renderFonts(); renderLineColors(); update();
       });
       const del = el("button", { class: "opt", type: "button", "aria-label": `מחיקת שורה ${i + 1}`,
-        onclick: () => { state.lines.splice(i, 1); if (!state.lines.length) state.lines.push(""); renderLines(); renderFonts(); update(); } }, "✕");
+        onclick: () => { state.lines.splice(i, 1); state.lineColors.splice(i, 1); if (!state.lines.length) state.lines.push("");
+          renderLines(); renderFonts(); renderLineColors(); update(); } }, "✕");
       return el("div", { class: "line-row" }, [inp, del]);
     });
     const add = el("button", { class: "opt", type: "button", onclick: () => { state.lines.push(""); renderLines(); } }, "+ הוספת שורה");
@@ -378,8 +385,11 @@ function renderColorCount() {
 async function pickColorCount(n) {
   state.colorCount = n;
   if (state.svgSource === "image") {
-    if (!lastImage) { showMessages(["כדי לשנות את מספר הצבעים של תמונה, העלו אותה שוב במסך 'עיצוב'."], []); renderColorCount(); return; }
-    return traceImage();
+    if (!lastImage && !state.imageId) { showMessages(["כדי לשנות את מספר הצבעים של תמונה, העלו אותה שוב במסך 'עיצוב'."], []); renderColorCount(); return; }
+    $("#count-box").classList.add("busy");
+    try { await traceImage(); } finally { $("#count-box").classList.remove("busy"); }
+    renderColorCount();
+    return;
   }
   $("#busy").classList.add("on");
   try {
@@ -416,7 +426,12 @@ function partColours() {
     if (r === "body") return state.colors.body;
     if (r === "cap") return state.colors.plate === "auto" ? autoPlate : state.colors.plate;
     if (r === "base_text") return state.colors.bottom;
-    if (r === "legend") { const c = multi ? state.layerColors[li] : state.colors.content; li++; return c; }
+    if (r === "legend") {
+      let c = multi ? state.layerColors[li] : state.colors.content;
+      const lineIdx = li - (state.content === "icon_text" ? 1 : 0);
+      if (!multi && (state.content === "text" || state.content === "icon_text") && lineIdx >= 0 && state.lineColors[lineIdx]) c = state.lineColors[lineIdx];
+      li++; return c;
+    }
     return null;
   });
 }
@@ -433,32 +448,90 @@ function layerHexes() {                                  // the colours the cust
   return state.layerColors.length > 1 ? state.layerColors.slice() : [state.colors.content];
 }
 function paintStyle() {
-  return layerHexes().map((h, i) => `.pz-l${i} *{fill:${h}!important}`).join("");
+  return layerHexes().map((h, i) => `.pz-l${i}{fill:${h}}`).join("");
 }
 function paintShown() {
   return contentKind() === "svg" && !!state.svg && state.content !== "icon" && state.content !== "icon_text";
 }
+function unmark() {
+  $$("#paint-view .pz-r.sel").forEach((x) => { x.classList.remove("sel"); x.style.removeProperty("fill"); });
+}
 function clearPick() {
   picked = null;
   $("#paint-actions").hidden = true;
-  const old = $("#paint-view svg .pz-pick");
-  if (old) old.remove();
+  unmark();
 }
 function drawPick() {
-  const svg = $("#paint-view svg");
-  if (!svg || !picked) return;
-  let path = svg.querySelector(".pz-pick");
-  if (!path) {
-    path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    path.setAttribute("class", "pz-pick"); path.setAttribute("fill-rule", "evenodd");
-    path.setAttribute("stroke", "#FF3B30"); path.setAttribute("stroke-width", "3");
-    path.setAttribute("stroke-dasharray", "6 4"); path.setAttribute("vector-effect", "non-scaling-stroke");
-    svg.append(path);
-  }
-  path.setAttribute("d", picked.region);
-  path.setAttribute("fill", brush); path.setAttribute("fill-opacity", "0.9");
+  unmark();
+  if (!picked || !picked.el || !picked.el.isConnected) { $("#paint-actions").hidden = true; return; }
+  picked.el.classList.add("sel");
+  picked.el.style.setProperty("fill", brush, "important");   // the colour it would get - here only
   $("#paint-actions").hidden = false;
 }
+// zoom and pan of the colouring window (wheel, +/- buttons, drag; two fingers on a phone)
+let vbFull = null, vb = null, paintFresh = true;
+function setVB(svg) { svg.setAttribute("viewBox", vb.join(" ")); }
+function zoomAt(svg, k, cx, cy) {
+  const w = Math.min(vbFull[2], Math.max(vbFull[2] / 12, vb[2] / k)), h = w * vbFull[3] / vbFull[2];
+  const fx = (cx - vb[0]) / vb[2], fy = (cy - vb[1]) / vb[3];
+  vb = [cx - fx * w, cy - fy * h, w, h];
+  setVB(svg);
+}
+function svgPoint(svg, x, y) {
+  const pt = svg.createSVGPoint(); pt.x = x; pt.y = y;
+  return pt.matrixTransform(svg.getScreenCTM().inverse());
+}
+function wirePaintView(svg) {
+  vbFull = svg.getAttribute("viewBox").split(/\s+/).map(Number);
+  if (!vb || vb.length !== 4 || paintFresh) vb = vbFull.slice();
+  paintFresh = false;
+  setVB(svg);
+  svg.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const p = svgPoint(svg, e.clientX, e.clientY);
+    zoomAt(svg, e.deltaY < 0 ? 1.25 : 0.8, p.x, p.y);
+  }, { passive: false });
+  const pts = new Map();
+  let moved = false, pinch = 0;
+  svg.addEventListener("pointerdown", (e) => {
+    svg.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pts.size === 1) moved = false;
+    pinch = 0;
+  });
+  svg.addEventListener("pointermove", (e) => {
+    if (!pts.has(e.pointerId)) return;
+    const [ox, oy] = pts.get(e.pointerId);
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pts.size === 2) {                                   // pinch
+      const [a, b] = [...pts.values()];
+      const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (pinch) { const m = svgPoint(svg, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); zoomAt(svg, d / pinch, m.x, m.y); }
+      pinch = d; moved = true; return;
+    }
+    if (moved || Math.hypot(e.clientX - ox, e.clientY - oy) > 3) {
+      const k = vb[2] / svg.getBoundingClientRect().width;
+      vb[0] -= (e.clientX - ox) * k; vb[1] -= (e.clientY - oy) * k; setVB(svg); moved = true;
+    }
+  });
+  svg.addEventListener("pointerup", (e) => {
+    const was = pts.has(e.pointerId);
+    pts.delete(e.pointerId);
+    if (!was || moved || pts.size) return;
+    const target = document.elementFromPoint(e.clientX, e.clientY);
+    const p = svgPoint(svg, e.clientX, e.clientY);
+    if (target && target.classList && target.classList.contains("pz-r")) {
+      picked = { x: p.x, y: p.y, el: target }; drawPick(); $("#paint-msg").replaceChildren();
+    } else {
+      clearPick();
+      $("#paint-msg").replaceChildren(el("div", { class: "msg warn" }, "כאן אין ציור – לחצו על אזור צבוע בציור."));
+    }
+  });
+  svg.addEventListener("pointercancel", (e) => pts.delete(e.pointerId));
+}
+$("#paint-zoom-in").addEventListener("click", () => { const s = $("#paint-view svg"); if (s && vb) zoomAt(s, 1.5, vb[0] + vb[2] / 2, vb[1] + vb[3] / 2); });
+$("#paint-zoom-out").addEventListener("click", () => { const s = $("#paint-view svg"); if (s && vb) zoomAt(s, 1 / 1.5, vb[0] + vb[2] / 2, vb[1] + vb[3] / 2); });
+$("#paint-zoom-reset").addEventListener("click", () => { const s = $("#paint-view svg"); if (s && vbFull) { vb = vbFull.slice(); setVB(s); } });
+
 async function renderPaint() {
   const show = paintShown();
   $("#paint-box").hidden = !show;
@@ -467,7 +540,8 @@ async function renderPaint() {
   swatchRow($("#paint-colors"), cfg.colors, brush, (h) => { brush = h; drawPick(); });
   const key = state.svg.length + ":" + state.svg.slice(-200) + "|" + state.colorCount;
   if (key !== paintKey) {
-    paintKey = key; picked = null;
+    paintKey = key; picked = null; paintFresh = true;
+    $("#paint-view").classList.add("busy");
     try {
       const r = await fetch("/api/shape/paint", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ svg: state.svg, color_count: state.colorCount }) });
@@ -475,20 +549,18 @@ async function renderPaint() {
       if (!r.ok) throw new Error(data.detail || "שגיאה");
       paintSvg = data.display;
     } catch (e) { paintSvg = ""; paintKey = ""; }
+    $("#paint-view").classList.remove("busy");
   }
   const view = $("#paint-view");
+  const keepPick = picked && picked.el ? [...view.querySelectorAll(".pz-r")].indexOf(picked.el) : -1;
   view.innerHTML = paintSvg;
-  $("#paint-actions").hidden = !picked;
   const svg = view.querySelector("svg");
   if (!svg) return;
   const st = document.createElementNS("http://www.w3.org/2000/svg", "style");
   st.textContent = paintStyle();
   svg.prepend(st);
-  svg.addEventListener("click", (e) => {
-    const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
-    const p = pt.matrixTransform(svg.getScreenCTM().inverse());
-    pickAt(p.x, p.y);
-  });
+  wirePaintView(svg);
+  if (picked && keepPick >= 0) picked.el = view.querySelectorAll(".pz-r")[keepPick];
   drawPick();
 }
 async function paintCall(extra) {
@@ -497,17 +569,6 @@ async function paintCall(extra) {
   const data = await r.json();
   if (!r.ok) throw new Error(data.detail || "שגיאה");
   return data;
-}
-async function pickAt(x, y) {
-  $("#paint-msg").replaceChildren();
-  try {
-    const data = await paintCall({ x, y, select: true });
-    picked = { x, y, region: data.region };
-    drawPick();
-  } catch (e) {
-    clearPick();
-    $("#paint-msg").replaceChildren(el("div", { class: "msg warn" }, String(e.message || e)));
-  }
 }
 $("#paint-clear").addEventListener("click", clearPick);
 $("#paint-apply").addEventListener("click", async () => {
@@ -531,8 +592,25 @@ $("#paint-apply").addEventListener("click", async () => {
   }
 });
 
+function renderLineColors() {
+  const lines = state.lines.map((x) => x.trim()).filter(Boolean);
+  const show = (state.content === "text" || state.content === "icon_text") && lines.length > 0;
+  $("#line-color-box").hidden = !show;
+  if (!show) return;
+  $("#line-color-rows").replaceChildren(...lines.map((ln, i) => {
+    const row = el("div", { class: "swatches" });
+    const same = el("button", { class: "swatch", type: "button", "aria-pressed": String(!state.lineColors[i]) }, "כמו העיצוב");
+    same.addEventListener("click", () => { state.lineColors[i] = ""; renderLineColors(); update(); });
+    const sw = el("span", { class: "swatches", style: "display:contents" });
+    swatchRow(sw, cfg.colors, state.lineColors[i] || "", (h) => { state.lineColors[i] = h; renderLineColors(); update(); });
+    row.append(same, sw);
+    return el("div", { class: "layer-row" }, [el("div", { class: "lbl" }, `שורה ${i + 1}: ${ln}`), row]);
+  }));
+}
+
 function renderLayerColors() {
   renderColorCount();
+  renderLineColors();
   renderPaint();
   const multi = contentKind() === "svg" && state.layerColors.length > 1;
   $("#layer-box").hidden = !multi;
@@ -650,13 +728,15 @@ $("#order-form").addEventListener("submit", async (ev) => {
 let lastImage = null, inverted = false;
 async function traceImage() {
   const fd = new FormData();
-  fd.append("file", lastImage); fd.append("invert", inverted ? "1" : ""); fd.append("color_count", String(state.colorCount || ""));
+  if (lastImage) fd.append("file", lastImage); else fd.append("image_id", state.imageId);   // traced again, no upload
+  fd.append("invert", inverted ? "1" : ""); fd.append("color_count", String(state.colorCount || ""));
   $("#busy").classList.add("on");
   try {
     const r = await fetch("/api/shape/image", { method: "POST", body: fd });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || "שגיאה");
-    state.svg = data.svg; state.svgName = lastImage.name; state.svgSource = "image"; state.layerColors = data.colors || [];
+    state.svg = data.svg; state.svgName = lastImage ? lastImage.name : state.svgName; state.svgSource = "image";
+    state.layerColors = data.colors || []; state.imageId = data.image_id || state.imageId;
     state.detected = data.detected || 1;
     $("#img-preview").src = data.preview; $("#img-preview").hidden = false;
     $("#img-invert").hidden = false;
@@ -683,7 +763,7 @@ function takeImage(file) {
 }
 $("#img-file").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; takeImage(f); });
 $("#img-invert").addEventListener("click", () => {
-  if (!lastImage) return;
+  if (!lastImage && !state.imageId) return;
   inverted = !inverted; $("#img-invert").setAttribute("aria-pressed", String(inverted));
   traceImage();
 });
@@ -744,6 +824,7 @@ async function init() {
   slider("rot", "rotation");
   slider("ox", "offset_x"); slider("oy", "offset_y");
   slider("kcoff", "kcOffset");
+  slider("tscale", "text_scale");
   $("#font-shape").addEventListener("click", () => go("font"));
   $("#font-open").addEventListener("click", () => go("font"));
   $("#reset-pos").addEventListener("click", () => {

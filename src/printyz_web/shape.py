@@ -126,10 +126,7 @@ def _vectorise_images(root) -> int:
             if (alpha < 200).mean() > 0.02:
                 ink = alpha >= 128
             else:
-                rgb = rgba[..., :3]
-                corners = np.concatenate([rgb[:3, :3].reshape(-1, 3), rgb[:3, -3:].reshape(-1, 3),
-                                          rgb[-3:, :3].reshape(-1, 3), rgb[-3:, -3:].reshape(-1, 3)])
-                ink = np.abs(rgb - np.median(corners, axis=0)).sum(axis=2) > 90
+                ink = ~_background(rgba[..., :3])
         if ink.mean() < 0.0005:
             parent[el].remove(el)
             continue
@@ -324,6 +321,57 @@ def _scale_of(el) -> float:
 SAME_COLOUR_DE = 10.0     # colours closer than this (CIE76 Delta E) look the same
 
 
+def _background(rgb):
+    """The picture's background: pixels close to the corners' colour AND connected to the picture's edge
+    (a flood fill from outside). A dark figure on a dark background keeps its own dark parts - only
+    what touches the edge goes."""
+    import numpy as np
+    from scipy import ndimage
+
+    corners = np.concatenate([rgb[:4, :4].reshape(-1, 3), rgb[:4, -4:].reshape(-1, 3),
+                              rgb[-4:, :4].reshape(-1, 3), rgb[-4:, -4:].reshape(-1, 3)])
+    bg = np.median(corners, axis=0)
+    near = np.sqrt(((_lab(rgb) - _lab(bg)) ** 2).sum(-1)) < 14.0
+    labels, _ = ndimage.label(near)
+    edge = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
+    return np.isin(labels, edge[edge > 0])
+
+
+def _de2000(lab1, lab2) -> float:
+    """CIEDE2000 colour difference: the closest filament the way people judge colour (a golden tan is
+    nearer to orange than to a pale beige, though raw Lab says otherwise)."""
+    import math
+
+    L1, a1, b1 = (float(v) for v in lab1)
+    L2, a2, b2 = (float(v) for v in lab2)
+    C1, C2 = math.hypot(a1, b1), math.hypot(a2, b2)
+    Cm = (C1 + C2) / 2
+    G = 0.5 * (1 - math.sqrt(Cm ** 7 / (Cm ** 7 + 25 ** 7)))
+    a1p, a2p = (1 + G) * a1, (1 + G) * a2
+    C1p, C2p = math.hypot(a1p, b1), math.hypot(a2p, b2)
+    h1p = math.degrees(math.atan2(b1, a1p)) % 360
+    h2p = math.degrees(math.atan2(b2, a2p)) % 360
+    dLp, dCp = L2 - L1, C2p - C1p
+    dhp = 0.0 if C1p * C2p == 0 else (h2p - h1p if abs(h2p - h1p) <= 180 else
+                                      h2p - h1p - 360 if h2p - h1p > 180 else h2p - h1p + 360)
+    dHp = 2 * math.sqrt(C1p * C2p) * math.sin(math.radians(dhp / 2))
+    Lpm, Cpm = (L1 + L2) / 2, (C1p + C2p) / 2
+    if C1p * C2p == 0:
+        hpm = h1p + h2p
+    elif abs(h1p - h2p) <= 180:
+        hpm = (h1p + h2p) / 2
+    else:
+        hpm = (h1p + h2p + 360) / 2 if h1p + h2p < 360 else (h1p + h2p - 360) / 2
+    T = (1 - 0.17 * math.cos(math.radians(hpm - 30)) + 0.24 * math.cos(math.radians(2 * hpm))
+         + 0.32 * math.cos(math.radians(3 * hpm + 6)) - 0.20 * math.cos(math.radians(4 * hpm - 63)))
+    dth = 30 * math.exp(-(((hpm - 275) / 25) ** 2))
+    Rc = 2 * math.sqrt(Cpm ** 7 / (Cpm ** 7 + 25 ** 7))
+    Sl = 1 + 0.015 * (Lpm - 50) ** 2 / math.sqrt(20 + (Lpm - 50) ** 2)
+    Sc, Sh = 1 + 0.045 * Cpm, 1 + 0.015 * Cpm * T
+    Rt = -math.sin(math.radians(2 * dth)) * Rc
+    return math.sqrt((dLp / Sl) ** 2 + (dCp / Sc) ** 2 + (dHp / Sh) ** 2 + Rt * (dCp / Sc) * (dHp / Sh))
+
+
 def _delta_e(a, b) -> float:
     """How different two RGB colours look (Lab distance)."""
     return float(((_lab(a) - _lab(b)) ** 2).sum() ** 0.5)
@@ -345,7 +393,7 @@ def assign_filaments(colours: list, stock_hex: list[str]) -> dict:
         if not free:
             out[c] = "#%02X%02X%02X" % tuple(int(v) for v in c)
             continue
-        h = min(free, key=lambda f: _delta_e(c, _rgb(f)))
+        h = min(free, key=lambda f: _de2000(_lab(c), _lab(_rgb(f))))
         out[c] = h
         used.add(h)
     return out
@@ -526,30 +574,54 @@ def _drop_hidden(svg: str, stock: list[tuple[str, str]]) -> str:
     return ET.tostring(root, encoding="unicode")
 
 
-def paint_display(svg: str, stock: list[tuple[str, str]], limit: int) -> str:
-    """The drawing for the colouring screen: each colour layer in a group `pz-l<i>` (the page colours the
-    groups with the layer colours the customer picked)."""
-    import xml.etree.ElementTree as ET
+def _visible_pieces(layers) -> list:
+    """For every colour layer: its visible pieces (what the layers painted over it leave), each a
+    Clipper cross-section in SVG units with y flipped. The same pieces the colouring screen shows and
+    that a tap recolours."""
+    import manifold3d as m
 
+    xs = [_layer_xs(t) for _, t in layers]
+    out = []
+    for i, v in enumerate(xs):
+        if v is None:
+            out.append([])
+            continue
+        above = [a for a in xs[i + 1:] if a is not None]
+        vis = v - m.CrossSection.batch_boolean(above, m.OpType.Add) if above else v
+        out.append([pc for pc in vis.decompose() if pc.area() > 0])
+    return out
+
+
+def _piece_d(piece) -> str:
+    return " ".join("M" + " L".join(f"{px:.2f} {-py:.2f}" for px, py in poly) + " Z"
+                    for poly in piece.to_polygons() if len(poly) >= 3)
+
+
+def paint_display(svg: str, stock: list[tuple[str, str]], limit: int) -> str:
+    """The drawing for the colouring screen, one path per separate area (class `pz-r`, and `pz-l<i>` for
+    its colour layer: the page fills it with the colour the customer picked for that layer). The page
+    highlights an area under the pointer and selects it with a tap - exactly the piece a confirmed
+    colouring changes."""
     layers = svg_color_layers(svg, stock, limit)
-    root = ET.fromstring(svg)
-    vb = root.get("viewBox") or f"0 0 {root.get('width', '100')} {root.get('height', '100')}"
-    try:                                     # show the drawing itself, not the file's empty margins
-        boxes = [v.bounds() for v in (_layer_xs(t) for _, t in layers) if v is not None and not v.is_empty()]
-        x0, x1 = min(b[0] for b in boxes), max(b[2] for b in boxes)
-        y0, y1 = -max(b[3] for b in boxes), -min(b[1] for b in boxes)
-        pad = max(x1 - x0, y1 - y0) * 0.03
-        vb = f"{x0 - pad:.2f} {y0 - pad:.2f} {x1 - x0 + 2 * pad:.2f} {y1 - y0 + 2 * pad:.2f}"
-    except (ValueError, IndexError):
-        pass
-    groups = []
-    for i, (_, layer) in enumerate(layers):
-        lr = ET.fromstring(layer)
-        inner = "".join(ET.tostring(ch, encoding="unicode") for ch in lr
-                        if ch.tag.rsplit("}", 1)[-1] not in ("defs", "style", "title", "desc", "metadata"))
-        groups.append(f'<g class="pz-l{i}">{inner}</g>')
+    pieces = _visible_pieces(layers)
+    flat = [pc for ps in pieces for pc in ps]
+    if not flat:
+        return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"></svg>'
+    x0 = min(pc.bounds()[0] for pc in flat)
+    x1 = max(pc.bounds()[2] for pc in flat)
+    y0 = -max(pc.bounds()[3] for pc in flat)
+    y1 = -min(pc.bounds()[1] for pc in flat)
+    pad = max(x1 - x0, y1 - y0) * 0.03
+    vb = f"{x0 - pad:.2f} {y0 - pad:.2f} {x1 - x0 + 2 * pad:.2f} {y1 - y0 + 2 * pad:.2f}"
+    total = sum(pc.area() for pc in flat)
+    paths = []
+    for i, ps in enumerate(pieces):
+        for pc in sorted(ps, key=lambda q: -q.area()):
+            if pc.area() < total * 2e-5:                # specks are left out when printed anyway
+                continue
+            paths.append(f'<path class="pz-r pz-l{i}" fill-rule="evenodd" d="{_piece_d(pc)}"/>')
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" preserveAspectRatio="xMidYMid meet">'
-            f'{"".join(groups)}</svg>')
+            f'{"".join(paths)}</svg>')
 
 
 def paint_region(svg: str, x: float, y: float, colour: str, stock: list[tuple[str, str]], limit: int,
@@ -564,28 +636,22 @@ def paint_region(svg: str, x: float, y: float, colour: str, stock: list[tuple[st
     colour = next(h for _, h in stock if h.upper() == colour.upper())
     svg = bake_colours(svg, stock, limit, colours)
     layers = svg_color_layers(svg, stock, limit)
-    xs = [_layer_xs(t) for _, t in layers]
-    allx = [v for v in xs if v is not None]
-    if not allx:
+    pieces = _visible_pieces(layers)
+    flat = [pc for ps in pieces for pc in ps]
+    if not flat:
         raise ValueError("לא נמצא ציור.")
-    span = max(abs(b) for v in allx for b in v.bounds()) or 1.0
+    span = max(abs(b) for pc in flat for b in pc.bounds()) or 1.0
     eps = span / 3000
     probe = m.CrossSection.square((2 * eps, 2 * eps), center=True).translate((x, -y))
-    piece = None
+    piece, same = None, False
     for i in range(len(layers) - 1, -1, -1):               # the top layer first
-        if xs[i] is None:
-            continue
-        above = [v for v in xs[i + 1:] if v is not None]
-        visible = xs[i] - m.CrossSection.batch_boolean(above, m.OpType.Add) if above else xs[i]
-        if (visible ^ probe).area() <= 0:
-            continue
-        piece = next((pc for pc in visible.decompose() if (pc ^ probe).area() > 0), None)
-        same = layers[i][0].upper() == colour.upper()
-        break
+        piece = next((pc for pc in pieces[i] if (pc ^ probe).area() > 0), None)
+        if piece is not None:
+            same = layers[i][0].upper() == colour.upper()
+            break
     if piece is None:
         raise ValueError("כאן אין ציור – לחצו על אזור צבוע בציור.")
-    d = " ".join("M" + " L".join(f"{px:.3f} {-py:.3f}" for px, py in poly) + " Z"
-                 for poly in piece.to_polygons() if len(poly) >= 3)
+    d = _piece_d(piece)
     if select:                                   # only show which area would change (nothing applied)
         return {"region": d, "same": same}
     if same:
@@ -699,6 +765,9 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
         spec.text = "\n".join(lines)
         if not spec.text and spec.content == "text":
             errors.append("הקלידו טקסט.")
+        spec.text_scale_pct = num("text_scale", 30, 120, 60)
+        wanted = data.get("line_colors") or []
+        spec.line_colors = [str(c) if policy.color_allowed(str(c)) else "" for c in wanted[:len(lines)]]
         allowed = shape_fonts(policy)
         fid = data.get("font") if data.get("font") in allowed else (allowed[0] if allowed else "gf:rubik-700")
         f = fonts().fonts.get(fid)
@@ -798,6 +867,7 @@ def project_dict(spec, svg: str) -> dict:
     d = {k: getattr(spec, k) for k in ("shape", "size", "content", "with_text", "icon", "text", "scale_pct",
                                        "offset_x", "offset_y", "rotation", "plate_color", "content_color",
                                        "body_color", "keychain", "keychain_side", "keychain_offset", "font_id", "layer_colors",
+                                       "text_scale_pct", "line_colors",
                                        "bottom_text", "bottom_font_id", "bottom_color")}
     return {"product": "shape", "spec": d, "font": spec.font_id, "svg": svg, "svg_layers": list(spec.svg_layers)}
 
@@ -959,7 +1029,9 @@ def trace_mask(mask, simplify: float = 0.25, min_area: float = 24.0, smooth: flo
 
 
 IMAGE_PX = 800              # pictures are traced at this size (longer side): fine curves and details
-IMAGE_COLOUR_GAP = 70.0    # RGB distance under which two picture colours are one colour
+IMAGE_SAME_DE = 22.0       # Lab distance under which two picture colours are one colour (black and its
+                           # grey shading highlights, a colour and its shadows)
+IMAGE_BLEND_DE = 12.0      # a colour this close to the line between two others is an edge blend
 IMAGE_MIN_SHARE = 0.03     # a picture colour covering less of the drawing joins the nearest colour
 
 
@@ -973,7 +1045,8 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False, p
     or a duplicate of another is still dropped - a colour is never invented."""
     import numpy as np
 
-    px = rgb[mask].astype(float)
+    px_rgb = rgb[mask].astype(float)
+    px = _lab(px_rgb)               # all distances in Lab: they follow how different colours LOOK
     rng = np.random.default_rng(0)
     sample = px[rng.choice(len(px), min(len(px), 20000), replace=False)]
     centres = [sample[0]]
@@ -988,7 +1061,26 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False, p
         c = np.array([sample[lab == i].mean(0) if (lab == i).any() else c[i] for i in range(len(c))])
 
     def assign(c):
-        lab = np.argmin(((px[:, None, :] - c[None]) ** 2).sum(2), axis=1)
+        """Each pixel to its colour. A pixel far from every colour but on the way between two of them (the
+        soft edge where black meets white, compression blur) belongs to one of THOSE two - never to a
+        third colour that happens to be nearest (that would paint a tan rim around every black line)."""
+        d2 = ((px[:, None, :] - c[None]) ** 2).sum(2)
+        lab = np.argmin(d2, axis=1)
+        far = np.sqrt(d2[np.arange(len(px)), lab]) > IMAGE_BLEND_DE * 1.5
+        if far.any() and len(c) > 2:
+            q = px[far]
+            best = np.full(len(q), np.inf)
+            pick = lab[far].copy()
+            for a in range(len(c)):
+                for b in range(a + 1, len(c)):
+                    ab = c[b] - c[a]
+                    t = np.clip(((q - c[a]) @ ab) / max(float(ab @ ab), 1e-9), 0, 1)
+                    dist = np.sqrt((((c[a] + t[:, None] * ab) - q) ** 2).sum(1))
+                    better = dist < best
+                    best = np.where(better, dist, best)
+                    pick = np.where(better, np.where(t < 0.5, a, b), pick)
+            lab = lab.copy()
+            lab[far] = np.where(best < IMAGE_BLEND_DE, pick, lab[far])
         labels = np.full(mask.shape, -1, dtype=np.int16)
         labels[mask] = lab
         return lab, labels
@@ -1018,7 +1110,7 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False, p
                     continue
                 ab = c[b] - c[a]
                 t = np.clip(np.dot(c[i] - c[a], ab) / max(np.dot(ab, ab), 1e-9), 0, 1)
-                if 0.1 < t < 0.9 and np.linalg.norm(c[a] + t * ab - c[i]) < 45:
+                if 0.1 < t < 0.9 and np.linalg.norm(c[a] + t * ab - c[i]) < IMAGE_BLEND_DE:
                     return True
         return False
 
@@ -1027,6 +1119,16 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False, p
         share = np.bincount(lab, minlength=len(c)) / len(px)
         def merge_closest():
             nonlocal c
+            # too many colours: a blend between two others (grey between black and white - compression,
+            # soft edges) goes first; only then the smaller of the two closest colours
+            blends = [i for i in range(len(c)) if between(i)]
+            if blends:
+                c = np.delete(c, min(blends, key=lambda i: share[i]), axis=0)
+                return
+            halos = [i for i in range(len(c)) if share[i] < IMAGE_MIN_SHARE and thickness(labels, i) < 3.0]
+            if halos:                    # a thin rim along edges (background blending in): not a colour
+                c = np.delete(c, min(halos, key=lambda i: share[i]), axis=0)
+                return
             pairs = [(np.linalg.norm(c[a] - c[b]), a, b) for a in range(len(c)) for b in range(a + 1, len(c))]
             _, a, b = min(pairs)
             # the smaller of the two joins the bigger, whose colour stays exactly as in the picture
@@ -1047,7 +1149,7 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False, p
         if prefer:
             pairs = [(np.linalg.norm(c[a] - c[b]), a, b) for a in range(len(c)) for b in range(a + 1, len(c))]
             dup = min(pairs) if pairs else None
-            if dup and dup[0] < 30:                          # the same colour twice
+            if dup and dup[0] < IMAGE_SAME_DE:               # the same colour (shades of it) twice
                 c = np.delete(c, dup[2], axis=0)
                 continue
             if len(c) > 1 and share.min() < 0.004:           # scattered noise
@@ -1063,7 +1165,7 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False, p
             break
         pairs = [(np.linalg.norm(c[a] - c[b]), a, b) for a in range(len(c)) for b in range(a + 1, len(c))]
         close = min(pairs) if pairs else None
-        if close and close[0] < IMAGE_COLOUR_GAP:
+        if close and close[0] < IMAGE_SAME_DE:
             _, a, b = close
             c[a] = (c[a] * share[a] + c[b] * share[b]) / max(share[a] + share[b], 1e-9)
             c = np.delete(c, b, axis=0)
@@ -1082,7 +1184,23 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False, p
             merge_closest()
             continue
         break
-    return c, labels
+    # each colour as it really is in the picture: its dominant shade (the most common one among its own
+    # pixels) - the base colour of a drawing, not an average pulled towards its shadows and highlights
+    lab_all = labels[mask]
+    c_rgb = []
+    for i in range(len(c)):
+        sel = lab_all == i
+        if not sel.any():
+            c_rgb.append([0, 0, 0])
+            continue
+        own = sel & (np.sqrt(((px - c[i]) ** 2).sum(1)) < IMAGE_SAME_DE)   # its own shades, not edge blends
+        if own.sum() >= 20:
+            sel = own
+        bins = np.floor(px[sel] / 6.0).astype(np.int32)
+        keys, inv, counts = np.unique(bins, axis=0, return_inverse=True, return_counts=True)
+        top = inv.reshape(-1) == int(np.argmax(counts))
+        c_rgb.append(px_rgb[sel][top].mean(0))
+    return np.array(c_rgb), labels
 
 
 def _lab(rgb):
@@ -1129,10 +1247,7 @@ def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]]
     if (alpha < 200).mean() > 0.02:                        # transparent background
         mask = alpha >= 128
     else:                                                  # background = the corners' colour
-        corners = np.concatenate([rgb[:4, :4].reshape(-1, 3), rgb[:4, -4:].reshape(-1, 3),
-                                  rgb[-4:, :4].reshape(-1, 3), rgb[-4:, -4:].reshape(-1, 3)])
-        bg = np.median(corners, axis=0)
-        mask = np.abs(rgb - bg).sum(axis=2) > 90
+        mask = ~_background(rgb)
     if invert:
         mask = ~mask
     if mask.mean() < 0.005:

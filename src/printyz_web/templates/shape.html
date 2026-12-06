@@ -67,6 +67,9 @@
       </div>
       <div id="c-text" hidden>
         <div id="lines"></div>
+        <div id="text-scale-box" hidden>
+          {{ slider('tscale', 'גודל הכיתוב (ביחס לאייקון)', 30, 120, 5, '%') }}
+        </div>
         <button class="opt font-link" type="button" id="font-open"><span class="lbl">גופן:</span> <span id="font-name"></span> ←</button>
       </div>
       <div id="c-image" hidden>
@@ -138,6 +141,8 @@
         <p class="muted small" id="count-note"></p></div>
       <div id="content-color-box"><h2>צבע העיצוב</h2><div class="swatches" id="c-content"></div></div>
       <div id="layer-box" hidden><h2>צבעי הציור</h2><div id="layer-rows"></div></div>
+      <div id="line-color-box" hidden><h2>צבע הכיתוב</h2>
+        <p class="muted small">לכל שורה צבע משלה, או כמו העיצוב.</p><div id="line-color-rows"></div></div>
 
       <h2>צבע הכפתור</h2><div class="swatches"><button class="swatch" type="button" id="plate-auto" aria-pressed="true">אוטומטי <span class="muted small" id="plate-auto-name"></span></button><span class="swatches" id="c-plate" style="display:contents"></span></div>
       <p class="muted small">אוטומטי = לבן מתחת לציור כהה, כהה מתחת לציור בהיר.</p>
@@ -145,8 +150,12 @@
       <div id="bottom-color-box" hidden><h2>צבע הכיתוב בתחתית</h2><div class="swatches" id="c-bottom"></div></div>
       <div id="paint-box" hidden>
         <h2>צביעה ידנית של אזור</h2>
-        <p class="muted small">1. בחרו צבע &nbsp; 2. לחצו על אזור בציור – הוא יסומן כאן בלבד &nbsp; 3. "צביעת האזור" מאשרת, ורק אז זה מופיע בקליקר.</p>
+        <p class="muted small">1. בחרו צבע &nbsp; 2. העבירו את העכבר / לחצו על אזור – כל אזור מסומן בנפרד, כאן בלבד &nbsp; 3. "צביעת האזור" מאשרת, ורק אז זה מופיע בקליקר. אפשר להגדיל כדי לצבוע אזורים קטנים.</p>
         <div class="swatches" id="paint-colors"></div>
+        <div class="paint-zoom"><button class="btn" type="button" id="paint-zoom-in" aria-label="הגדלה">＋</button>
+          <button class="btn" type="button" id="paint-zoom-out" aria-label="הקטנה">－</button>
+          <button class="btn" type="button" id="paint-zoom-reset">כל הציור</button>
+          <span class="muted small">גלגלת / שתי אצבעות להגדלה, גרירה להזזה</span></div>
         <div class="paint-view" id="paint-view" role="img" aria-label="הציור לצביעה – לחצו על אזור"></div>
         <div class="paint-actions" id="paint-actions" hidden>
           <button class="btn primary" type="button" id="paint-apply">צביעת האזור</button>
