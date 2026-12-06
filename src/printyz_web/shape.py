@@ -756,7 +756,8 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
 
     from printyz_clicker.geometry.shape_clicker import MAX_SCALE_PCT
 
-    spec.scale_pct = num("scale_pct", 20, MAX_SCALE_PCT, 70)
+    spec.scale_ref = "max"                 # 100 % = as big as fits 1.2 mm inside the shape's edge
+    spec.scale_pct = num("scale_pct", 20, 100, 100)
     spec.offset_x, spec.offset_y = num("offset_x", -35, 35, 0), num("offset_y", -35, 35, 0)
     spec.rotation = num("rotation", -180, 180, 0)
     svg = ""
@@ -899,7 +900,7 @@ def project_dict(spec, svg: str) -> dict:
     d = {k: getattr(spec, k) for k in ("shape", "size", "content", "with_text", "icon", "text", "scale_pct",
                                        "offset_x", "offset_y", "rotation", "plate_color", "content_color",
                                        "body_color", "keychain", "keychain_side", "keychain_offset", "font_id", "layer_colors",
-                                       "text_scale_pct", "line_colors", "text_layout",
+                                       "text_scale_pct", "line_colors", "text_layout", "scale_ref",
                                        "bottom_text", "bottom_font_id", "bottom_color")}
     return {"product": "shape", "spec": d, "font": spec.font_id, "svg": svg, "svg_layers": list(spec.svg_layers)}
 

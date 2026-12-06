@@ -978,3 +978,23 @@ def test_new_fonts_are_offered_and_marked_hebrew_only(client):
     r = client.post("/api/shape/preview", json=SHAPE | {"content": "icon_text", "with_text": True, "text": "חנוכה\nשמח",
                                                        "font": stam, "text_layout": "around"}).json()
     assert r["errors"] == []
+
+
+def test_design_fills_the_shape_up_to_1_2_mm_from_its_edge(client):
+    """New designs: 100 % = as big as fits EDGE_MARGIN (1.2 mm) inside the button's edge (the default)."""
+    from printyz_web import shape as sh
+    from printyz_clicker.config.customer_policy import CustomerPolicy
+    from printyz_clicker.geometry.shape_clicker import EDGE_MARGIN
+
+    spec, svg, _ = sh.sanitize(SHAPE | {"content": "icon", "icon": "magen_david"}, CustomerPolicy(), [])
+    assert spec.scale_ref == "max" and spec.scale_pct == 100
+    res = sh._build(spec, svg)
+    cap = next(p for p in res.parts if p.role == "cap").solid
+    top = cap.bounding_box().max.Z
+    edge = max((f for f in cap.faces() if abs(f.center().Z - top) < 1e-3 and f.normal_at().Z > 0.9), key=lambda f: f.area)
+    E = np.array([(v.X, v.Y) for v in edge.outer_wire().positions([i / 600 for i in range(600)])])
+    C = np.array([(v.X, v.Y) for p in res.parts if p.role == "legend" for f in p.solid.faces() if f.normal_at().Z > 0.9
+                  for v in f.outer_wire().positions([i / 300 for i in range(300)])])
+    gap = min(np.min(np.hypot(E[:, 0] - x, E[:, 1] - y)) for x, y in C)
+    assert EDGE_MARGIN - 0.1 < gap < EDGE_MARGIN + 0.3
+    assert sh.project_dict(spec, svg)["spec"]["scale_ref"] == "max"     # kept with the order

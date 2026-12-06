@@ -21,7 +21,7 @@ const state = {
   shape: "heart", size: 70, content: "icon", icon: "heart", lines: ["שם"], font: null,
   svg: "", svgName: "", svgSource: "", layerColors: [], colorCount: 0, detected: 0, imageId: "",
   text_scale: 60, lineColors: [], textLayout: "below",
-  scale_pct: 70, rotation: 0, offset_x: 0, offset_y: 0,
+  scale_pct: 100, rotation: 0, offset_x: 0, offset_y: 0,
   colors: {}, keychain: { enabled: true, side: "top" }, kcOffset: 0, iconCat: null, bottomText: "",
 };
 let currentStep = "shape";
@@ -75,6 +75,7 @@ function restoreDesign(d) {                      // everything checked against t
   state.textLayout = d.textLayout === "around" ? "around" : "below";
   state.lineColors = Array.isArray(d.lineColors) ? d.lineColors.map((h) => (okHex(h) ? h : "")).slice(0, 3) : [];
   for (const k of ["scale_pct", "rotation", "offset_x", "offset_y"]) if (Number.isFinite(+d[k])) state[k] = +d[k];
+  state.scale_pct = Math.max(20, Math.min(100, state.scale_pct));
   for (const w of ["plate", "content", "body", "bottom"]) if (d.colors && okHex(d.colors[w])) state.colors[w] = d.colors[w];
   if (d.colors && d.colors.plate === "auto") state.colors.plate = "auto";
   if (typeof d.bottomText === "string") state.bottomText = d.bottomText.slice(0, 40);
@@ -843,7 +844,7 @@ async function init() {
   $("#font-shape").addEventListener("click", () => go("font"));
   $("#font-open").addEventListener("click", () => go("font"));
   $("#reset-pos").addEventListener("click", () => {
-    Object.assign(state, { rotation: 0, offset_x: 0, offset_y: 0, scale_pct: 70 });
+    Object.assign(state, { rotation: 0, offset_x: 0, offset_y: 0, scale_pct: 100 });
     for (const f of Object.values(sliders)) f();
     update();
   });

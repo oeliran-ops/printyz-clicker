@@ -173,6 +173,9 @@ class ShapeSpec:
                                          # or up (left / right side); kept on the shape's edge
     text_scale_pct: float = 60.0         # icon + text: the text block's height, % of the picture's height
     text_layout: str = "below"           # icon + text: "below" the icon, or "around" it on arcs (a round stamp)
+    scale_ref: str = "box"               # what scale_pct is a share of: "max" = the largest size that fits
+                                         # EDGE_MARGIN from the edge (new designs); "box" = the old fitting box
+                                         # (orders saved before keep their size)
     line_colors: list = field(default_factory=list)   # text lines: a filament each ("" = content_color)
     warnings: list[str] = field(default_factory=list)
 
@@ -509,6 +512,30 @@ def place_content(spec: ShapeSpec, outline: Sketch, layers: list | None = None):
     inside = outer.offset(-EDGE_MARGIN, m.JoinType.Round, circular_segments=40)
     if inside.is_empty():
         return None, warnings + ["הצורה קטנה מדי לתוכן. / shape too small for content."]
+    if spec.scale_ref == "max" and spec.shape != "outline":
+        # 100 % = the largest size whose every part stays EDGE_MARGIN inside the edge (with this rotation
+        # and position), found by bisection; the customer's % is a share of that
+        def fits(k):
+            x = place(base_xs, k)
+            a = x.area()
+            return a > 0 and (x ^ inside).area() >= a * 0.999
+
+        lo, hi = 0.0, s * 2.0
+        while fits(hi) and hi < s * 64:
+            lo, hi = hi, hi * 2.0
+        for _ in range(22):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if fits(mid) else (lo, mid)
+        pct_max = min(max(spec.scale_pct, 20.0), 100.0) / 100.0
+        if spec.content == "svg":                # thin lines in a picture / logo: as big as it fits
+            detail = _cached(("content_detail",) + ckey, lambda: _xs_detail(base_xs)) * lo * pct_max
+            if detail < MIN_PRINT_LINE and pct_max < 1.0:
+                pct_max = 1.0
+                warnings.append("הלוגו הוגדל לגודל המקסימלי שנכנס בצורה, כדי שהקווים הדקים יודפסו. / logo enlarged.")
+        s = lo * pct_max
+        PLACED_FIT[0] = round(pct_max * 100.0, 1)
+        xs = place(base_xs, s)
+        return _finish(spec, xs, inside, warnings, layers, ckey, lambda x: place(x, s))
     # a logo / picture with thin details is printed as big as the shape allows, so they stay printable
     if spec.content == "svg" and spec.shape != "outline":
         detail = _cached(("content_detail",) + ckey, lambda: _xs_detail(base_xs)) * s
@@ -525,6 +552,12 @@ def place_content(spec: ShapeSpec, outline: Sketch, layers: list | None = None):
         s *= 0.97
     PLACED_FIT[0] = round(min(max(spec.scale_pct, 20.0), MAX_SCALE_PCT) * s / s_req, 1)
     xs = place(base_xs, s)
+    return _finish(spec, xs, inside, warnings, layers, ckey, lambda x: place(x, s))
+
+
+def _finish(spec, xs, inside, warnings, layers, ckey, place):
+    """Placed content (cross-section) made printable and clipped to the button; the colour layers
+    placed the same way when given."""
     if spec.content == "svg":                     # pictures / logos: printable as they come
         xs, fixes = _printable_drawing(xs)
         warnings += fixes
@@ -539,7 +572,7 @@ def place_content(spec: ShapeSpec, outline: Sketch, layers: list | None = None):
     if detail < 0.8 and spec.content != "svg":                 # pictures were already thickened
         warnings.append(f"פרט דק ({detail:.2f} מ\"מ) — ייתכן שלא יודפס היטב; הגדילו את התוכן. / thin detail {detail:.2f} mm.")
     if layers is not None:
-        return _split_layers(layers, ckey, lambda x: place(x, s), clipped), warnings
+        return _split_layers(layers, ckey, place, clipped), warnings
     sk = _from_xs(clipped)
     if sk is None:
         return None, warnings + ["העיצוב יצא מחוץ לצורה. / content is outside the shape."]
