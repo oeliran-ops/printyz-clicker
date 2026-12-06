@@ -243,3 +243,36 @@ def test_text_is_smaller_than_the_icon_and_each_line_has_its_colour(fonts, font_
     res = build_shape_clicker(spec, fonts)
     assert res.ok and validate(res).passed
     assert [p.color for p in res.parts if p.role == "legend"] == [spec.content_color, "#F2F2F2", spec.content_color]
+
+
+@pytest.mark.parametrize("text", ["חנוכה שמח", "חנוכה\nשמח"])
+def test_text_around_the_icon(fonts, font_path, text):
+    """Icon + text as a round stamp: the text is bent around the icon (never on it) and the clicker is valid."""
+    from printyz_clicker.geometry.shape_clicker import content_parts
+
+    spec = ShapeSpec(shape="circle", size=60, content="icon", icon="magen_david", with_text=True, text=text,
+                     font_path=font_path, text_layout="around")
+    parts, _ = content_parts(spec)
+    pic = next(sk for kind, sk in parts if kind == "picture")
+    lines = [sk for kind, sk in parts if kind == "line"]
+    assert len(lines) == len(text.splitlines())
+    for ln in lines:
+        assert not (ln & pic).faces()                                  # no letter on the icon
+        bb = ln.bounding_box()
+        assert bb.size.X > bb.size.Y                                   # a wide arc, not a column
+    res = build_shape_clicker(spec, fonts)
+    assert res.ok, res.errors
+    assert validate(res).passed
+
+
+def test_new_fonts_build_a_clicker(fonts):
+    """The new fonts (Torah-scroll, Bible print, serif, Rashi, Baloo) are bundled, printable and build."""
+    reg = fonts
+    want = {"סת״ם אשכנזי", "סת״ם ספרדי", "Keter YG", "Frank Ruhl Libre", "Noto Serif Hebrew", "Noto Rashi Hebrew", "Baloo 2"}
+    have = {f.family: f for f in reg.customer_fonts() if f.family in want}
+    assert set(have) == want
+    assert not have["סת״ם אשכנזי"].supports_latin and have["סת״ם אשכנזי"].supports_hebrew
+    for fam, f in have.items():
+        text = "Gin" if fam == "Baloo 2" else "שלום"
+        res = build_shape_clicker(ShapeSpec(shape="circle", size=50, content="text", text=text, font_path=str(f.path)), fonts)
+        assert res.ok and validate(res).passed, fam

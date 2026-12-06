@@ -966,3 +966,15 @@ def test_no_thin_dark_rim_around_a_sticker():
     black = dict(sh.svg_color_layers(r["svg"], stock))["#2B2B2B"]
     pieces = [pc for pc in sh._layer_xs(black).decompose() if pc.area() > 50]
     assert len(pieces) == 1                       # the body only - no ring around the white border
+
+
+def test_new_fonts_are_offered_and_marked_hebrew_only(client):
+    fonts = {f["family"]: f for f in client.get("/api/shape/config").json()["fonts"]}
+    for fam in ("סת״ם אשכנזי", "סת״ם ספרדי", "Keter YG", "Frank Ruhl Libre", "Noto Rashi Hebrew", "Baloo 2"):
+        assert fam in fonts, fam
+    assert fonts["סת״ם אשכנזי"]["hebrew"] and fonts["סת״ם אשכנזי"]["latin"] is False
+    assert fonts["Rubik"]["latin"] is True
+    stam = fonts["סת״ם אשכנזי"]["id"]
+    r = client.post("/api/shape/preview", json=SHAPE | {"content": "icon_text", "with_text": True, "text": "חנוכה\nשמח",
+                                                       "font": stam, "text_layout": "around"}).json()
+    assert r["errors"] == []

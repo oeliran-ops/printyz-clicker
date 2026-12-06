@@ -59,6 +59,18 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         p0["fonts"] = [f.id for f in engine.fonts().customer_fonts() if f.family in keep]
         db.put("policy", p0)
         db.put("applied_2026_11_29_fonts", True)
+    if not db.get("applied_2026_12_06_fonts"):
+        # new printable fonts (Torah-scroll style, Bible print, serif and Rashi Hebrew, Baloo 2): offered
+        # once to the customers; the owner can switch any of them off in the admin
+        new = {"סת״ם אשכנזי", "סת״ם ספרדי", "Keter YG", "Frank Ruhl Libre", "Noto Serif Hebrew",
+               "Noto Rashi Hebrew", "Baloo 2"}
+        p1 = db.get("policy")
+        if p1.get("fonts"):
+            have = set(p1["fonts"])
+            p1["fonts"] = p1["fonts"] + [f.id for f in engine.fonts().customer_fonts()
+                                         if f.family in new and f.id not in have]
+            db.put("policy", p1)
+        db.put("applied_2026_12_06_fonts", True)
     if workers is None:
         import multiprocessing as mp
 
@@ -241,7 +253,8 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         fams: dict[str, dict] = {}
         for f in reg.customer_fonts():
             if f.id in allowed and (f.family not in fams or f.weight > fams[f.family]["weight"]):
-                fams[f.family] = {"id": f.id, "family": f.family, "weight": f.weight, "hebrew": f.supports_hebrew}
+                fams[f.family] = {"id": f.id, "family": f.family, "weight": f.weight, "hebrew": f.supports_hebrew,
+                                  "latin": f.supports_latin}
         lib = db.get("hidden_symbols", [])
         symbols = ([{"id": k, "name": v[0], "svg": sketch_to_svg(symbol_sketch(k))} for k, v in SYMBOLS.items()
                     if k not in lib] if pol.symbols_allowed else [])

@@ -275,7 +275,8 @@ function renderControls() {
   $("#text").value = state.text;
   $("#size").value = state.size_pct; $("#size-out").textContent = `${state.size_pct}%`;
   // Hebrew text: only fonts that have Hebrew letters
-  usableFonts = () => (/[\u0590-\u05FF]/.test(state.text) ? cfg.fonts.filter((f) => f.hebrew) : cfg.fonts);
+  usableFonts = () => cfg.fonts.filter((f) => (!/[\u0590-\u05FF]/.test(state.text) || f.hebrew)
+    && (!/[A-Za-z]/.test(state.text) || f.latin !== false));
   renderFonts = () => optionGroup($("#fonts"), usableFonts().map((f) => f.id), state.font,
     (id) => { state.font = id; update(); },
     (id) => { const f = cfg.fonts.find((x) => x.id === id);

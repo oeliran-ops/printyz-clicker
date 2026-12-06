@@ -68,7 +68,10 @@
       <div id="c-text" hidden>
         <div id="lines"></div>
         <div id="text-scale-box" hidden>
-          {{ slider('tscale', 'גודל הכיתוב (ביחס לאייקון)', 30, 120, 5, '%') }}
+          <h3 class="sub">מיקום הכיתוב</h3>
+          <div class="opts" id="text-layout" style="grid-template-columns:repeat(2,1fr)"></div>
+          {{ slider('tscale', 'גודל הכיתוב', 30, 120, 5, '%') }}
+          <p class="muted small">"מסביב לאייקון": שורה אחת בקשת מתחת לאייקון; שתי שורות – אחת מעליו ואחת מתחתיו, כמו חותמת עגולה. הקליקר שומר על צורה עגולה.</p>
         </div>
         <button class="opt font-link" type="button" id="font-open"><span class="lbl">גופן:</span> <span id="font-name"></span> ←</button>
       </div>

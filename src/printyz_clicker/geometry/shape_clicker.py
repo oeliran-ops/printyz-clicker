@@ -172,6 +172,7 @@ class ShapeSpec:
     keychain_offset: float = 0.0         # mm along the side from its middle: + = right (top / bottom side)
                                          # or up (left / right side); kept on the shape's edge
     text_scale_pct: float = 60.0         # icon + text: the text block's height, % of the picture's height
+    text_layout: str = "below"           # icon + text: "below" the icon, or "around" it on arcs (a round stamp)
     line_colors: list = field(default_factory=list)   # text lines: a filament each ("" = content_color)
     warnings: list[str] = field(default_factory=list)
 
@@ -302,6 +303,8 @@ def _content_parts(spec: ShapeSpec) -> tuple[list, list[str]]:
     lines = _text_lines(spec) if spec.with_text and spec.text.strip() else []
     if not lines:
         return [("picture", pic)], warnings
+    if spec.text_layout == "around":
+        return _around(spec, pic), warnings
     pb = pic.bounding_box()
     pic = Sketch(pic.scale(20.0 / max(pb.size.X, pb.size.Y)).faces())
     pb = pic.bounding_box()
@@ -315,6 +318,86 @@ def _content_parts(spec: ShapeSpec) -> tuple[list, list[str]]:
     cx = (left + right) / 2
     lines = [Sketch((Pos(-cx * k, -top * k - gap / 2) * x.scale(k)).faces()) for x in lines]
     return [("picture", Sketch(pic.faces()))] + [("line", x) for x in lines], warnings
+
+
+ARC_MAX = math.radians(150)    # text around the icon never spans more than this much of the circle
+ARC_GAP = 1.2                  # between the icon and the text (icon diameter 20)
+
+
+def _glyphs(text: str, font_path: str) -> list:
+    """[(sketch, advance)] of each character of one line in visual (left-to-right) order, at font size
+    10, each centred on x = 0 with the baseline at y = 0 (a space is an empty advance)."""
+    out = []
+    for ch in _visual_order(text):
+        if ch.isspace():
+            out.append((None, 3.2))
+            continue
+        t = Text(ch, font_size=10.0, font_path=font_path or None, align=(Align.CENTER, Align.NONE))
+        one = merged_outline(t)
+        if one is None or not one.faces():
+            continue
+        bb = one.bounding_box()
+        out.append((Sketch((Pos(-bb.center().X, 0) * one).faces()), bb.size.X + 0.9))
+    return out
+
+
+def _arc_line(text: str, font_path: str, radius: float, height: float, top: bool):
+    """One line bent along a circle around the origin: on the TOP arc the letters stand outwards (read
+    left to right over the top), on the BOTTOM arc they stand inwards (read left to right under it);
+    either way they read upright. `radius` is where the letters' inner edge sits, `height` their size."""
+    gl = _glyphs(text, font_path)
+    if not gl:
+        return None
+    # the line's real extent (fonts differ: STaM letters with their crowns are taller)
+    y0 = min(g.bounding_box().min.Y for g, _ in gl if g is not None)
+    y1 = max(g.bounding_box().max.Y for g, _ in gl if g is not None)
+    tall = max(y1 - y0, 1e-6)
+    k = height / tall
+    width = sum(a for _, a in gl) * k
+    r_mid = radius + height / 2
+    if width / r_mid > ARC_MAX:                        # too long: smaller letters, never past the arc
+        k *= ARC_MAX * r_mid / width
+        height = tall * k
+        r_mid = radius + height / 2
+        width = sum(a for _, a in gl) * k
+    sk, x = Sketch(), -width / 2
+    for one, adv in gl:
+        a = adv * k
+        if one is not None:
+            t = (x + a / 2) / r_mid                    # angle from the arc's middle
+            g = Pos(0, -(y0 + y1) / 2 * k + height / 2) * one.scale(k)    # the line's middle at height/2
+            if top:
+                ang = math.pi / 2 - t
+                g = Pos(r_mid * math.cos(ang), r_mid * math.sin(ang)) * (Rot(0, 0, math.degrees(ang) - 90) *
+                                                                         Pos(0, -height / 2) * g)
+            else:
+                ang = -math.pi / 2 + t
+                g = Pos(r_mid * math.cos(ang), r_mid * math.sin(ang)) * (Rot(0, 0, math.degrees(ang) + 90) *
+                                                                         Pos(0, -height / 2) * g)
+            sk += g
+        x += a
+    return Sketch(sk.faces()) if sk.faces() else None
+
+
+def _around(spec: ShapeSpec, pic: Sketch) -> list:
+    """Icon + text as a round stamp: the icon in the middle, one line on an arc under it - two or more:
+    the first over it, the rest under it. The text height is text_scale_pct of a fixed share of the
+    icon, so the round composition keeps its shape."""
+    lines = [ln.strip() for ln in spec.text.strip().splitlines() if ln.strip()][:3]
+    pb = pic.bounding_box()
+    pic = Sketch((Pos(-pb.center().X, -pb.center().Y) * pic.scale(20.0 / max(pb.size.X, pb.size.Y))).faces())
+    # the icon's real reach from its centre (a square icon reaches further at its corners)
+    reach = max((v.X ** 2 + v.Y ** 2) ** 0.5 for f in pic.faces() for v in f.outer_wire().positions(
+        [i / 64 for i in range(64)]))
+    height = 20.0 * 0.3 * min(max(spec.text_scale_pct, 30.0), 120.0) / 100.0
+    radius = reach + ARC_GAP
+    parts = [("picture", pic)]
+    arcs = [(lines[0], False)] if len(lines) == 1 else [(lines[0], True), (" ".join(lines[1:]), False)]
+    for text, top in arcs:
+        one = _arc_line(text, spec.font_path, radius, height, top)
+        if one is not None:
+            parts.append(("line", one))
+    return parts
 
 
 PLACED_FIT = [0.0]       # design size (%) actually used by the last place_content (after fitting)
@@ -715,7 +798,7 @@ def _content_key(spec: ShapeSpec) -> tuple:
         with open(f, "rb") as fh:
             svg += fh.read()
     return (spec.content, spec.with_text, spec.icon, hash(svg), spec.text, spec.font_path,
-            round(spec.text_scale_pct, 1) if spec.with_text else 0)
+            round(spec.text_scale_pct, 1) if spec.with_text else 0, spec.text_layout if spec.with_text else "")
 
 
 def plate_outline(spec: ShapeSpec) -> tuple[Sketch, list[str]]:

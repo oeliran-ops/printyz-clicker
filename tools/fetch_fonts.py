@@ -67,15 +67,15 @@ def files_for(d: str, lic: str) -> tuple[str, list[str]]:
     return name, files
 
 
-def static_instances(data: bytes) -> dict[int, TTFont]:
-    """{weight: font} for 400 and 700 (or the nearest the family has)."""
+def static_instances(data: bytes, weights: tuple = (400, 700)) -> dict[int, TTFont]:
+    """{weight: font} for the wanted weights (default 400 and 700, or the nearest the family has)."""
     f = TTFont(io.BytesIO(data))
     if "fvar" not in f:
         return {int(f["OS/2"].usWeightClass): f}
     axis = next(a for a in f["fvar"].axes if a.axisTag == "wght") if any(
         a.axisTag == "wght" for a in f["fvar"].axes) else None
     out = {}
-    for w in (400, 700):
+    for w in weights:
         loc = {}
         for a in f["fvar"].axes:
             loc[a.axisTag] = min(max(w, a.minValue), a.maxValue) if a.axisTag == "wght" else a.defaultValue

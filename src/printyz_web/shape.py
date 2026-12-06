@@ -797,6 +797,7 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
         if not spec.text and spec.content == "text":
             errors.append("הקלידו טקסט.")
         spec.text_scale_pct = num("text_scale", 30, 120, 60)
+        spec.text_layout = "around" if data.get("text_layout") == "around" else "below"
         wanted = data.get("line_colors") or []
         spec.line_colors = [str(c) if policy.color_allowed(str(c)) else "" for c in wanted[:len(lines)]]
         allowed = shape_fonts(policy)
@@ -898,7 +899,7 @@ def project_dict(spec, svg: str) -> dict:
     d = {k: getattr(spec, k) for k in ("shape", "size", "content", "with_text", "icon", "text", "scale_pct",
                                        "offset_x", "offset_y", "rotation", "plate_color", "content_color",
                                        "body_color", "keychain", "keychain_side", "keychain_offset", "font_id", "layer_colors",
-                                       "text_scale_pct", "line_colors",
+                                       "text_scale_pct", "line_colors", "text_layout",
                                        "bottom_text", "bottom_font_id", "bottom_color")}
     return {"product": "shape", "spec": d, "font": spec.font_id, "svg": svg, "svg_layers": list(spec.svg_layers)}
 

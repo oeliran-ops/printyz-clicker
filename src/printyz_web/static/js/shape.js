@@ -20,7 +20,7 @@ let cfg = null;
 const state = {
   shape: "heart", size: 70, content: "icon", icon: "heart", lines: ["שם"], font: null,
   svg: "", svgName: "", svgSource: "", layerColors: [], colorCount: 0, detected: 0, imageId: "",
-  text_scale: 60, lineColors: [],
+  text_scale: 60, lineColors: [], textLayout: "below",
   scale_pct: 70, rotation: 0, offset_x: 0, offset_y: 0,
   colors: {}, keychain: { enabled: true, side: "top" }, kcOffset: 0, iconCat: null, bottomText: "",
 };
@@ -72,6 +72,7 @@ function restoreDesign(d) {                      // everything checked against t
   state.detected = Math.max(0, Math.min(4, Math.round(+d.detected) || 0));
   if (typeof d.imageId === "string") state.imageId = d.imageId.replace(/[^0-9a-f]/g, "").slice(0, 24);
   if (Number.isFinite(+d.text_scale)) state.text_scale = Math.max(30, Math.min(120, +d.text_scale));
+  state.textLayout = d.textLayout === "around" ? "around" : "below";
   state.lineColors = Array.isArray(d.lineColors) ? d.lineColors.map((h) => (okHex(h) ? h : "")).slice(0, 3) : [];
   for (const k of ["scale_pct", "rotation", "offset_x", "offset_y"]) if (Number.isFinite(+d[k])) state[k] = +d[k];
   for (const w of ["plate", "content", "body", "bottom"]) if (d.colors && okHex(d.colors[w])) state.colors[w] = d.colors[w];
@@ -140,7 +141,7 @@ function design() {
   return { shape: state.shape, size: state.size, content: contentKind(), with_text: state.content === "icon_text",
     icon: state.icon, text: state.lines.join("\n"), font: state.font,
     svg: contentKind() === "svg" ? state.svg : "", layer_colors: state.layerColors, color_count: state.colorCount,
-    text_scale: state.text_scale, line_colors: state.lineColors,
+    text_scale: state.text_scale, line_colors: state.lineColors, text_layout: state.textLayout,
     svg_source: contentKind() === "svg" ? state.content : "",
     scale_pct: state.scale_pct, rotation: state.rotation, offset_x: state.offset_x, offset_y: state.offset_y,
     colors: state.colors, keychain: { ...state.keychain, offset: state.kcOffset }, show_switch: view.show_switch,
@@ -204,10 +205,11 @@ function slider(id, key, after) {
   const set = (v, from) => {
     v = Math.min(+r.max, Math.max(+r.min, +v));
     if (!Number.isFinite(v)) return;
+    const prev = state[key];
     state[key] = v;
     if (from !== r) r.value = v;
     if (from !== n) n.value = v;
-    if (after) after(v);
+    if (after) after(v, prev);
     update();
   };
   r.value = n.value = state[key];
@@ -305,6 +307,10 @@ function renderContent() {
   $("#c-image").hidden = c !== "image";
   $("#c-svg").hidden = c !== "svg";
   $("#text-scale-box").hidden = c !== "icon_text";
+  const what = { icon: "גודל האייקון", icon_text: "גודל האייקון", text: "גודל הכיתוב", image: "גודל הציור", svg: "גודל הלוגו" }[c];
+  if (what) $("#scale").closest("label").querySelector("span").textContent = what;
+  optionGroup($("#text-layout"), ["below", "around"], state.textLayout,
+    (v) => { state.textLayout = v; update(); }, (v) => (v === "below" ? "מתחת לאייקון" : "מסביב לאייקון (עגול)"));
   $("#c-none").hidden = c !== "none";
   $("#img-name").textContent = c === "image" && state.svgName ? `תמונה: ${state.svgName}` : "";
   $("#svg-name").textContent = c === "svg" && state.svgName ? `קובץ: ${state.svgName}` : "";
@@ -331,7 +337,10 @@ function renderIcons() {
 
 const fontClass = (id) => `pf-${id.replace(/[^a-z0-9]/gi, "")}`;
 const hebrew = () => /[֐-׿]/.test(state.lines.join(""));
-function usableFonts() { return hebrew() ? cfg.fonts.filter((f) => f.hebrew) : cfg.fonts; }
+function usableFonts() {                 // only fonts that have every letter typed (Hebrew / English)
+  const latin = /[A-Za-z]/.test(state.lines.join(""));
+  return cfg.fonts.filter((f) => (!hebrew() || f.hebrew) && (!latin || f.latin !== false));
+}
 function renderFonts() {
   const usable = usableFonts();
   if (!usable.some((f) => f.id === state.font) && usable.length) state.font = usable[0].id;
@@ -820,7 +829,13 @@ async function init() {
     `@font-face{font-family:"${fontClass(f.id)}";src:url(/fonts/${encodeURIComponent(f.id)});font-display:swap}`).join("\n") }));
 
   slider("size", "size", () => { renderBands(); setMoveRange(); });
-  slider("scale", "scale_pct");
+  slider("scale", "scale_pct", (v, prev) => {
+    // icon + text: the icon grows, the text keeps its own size (the text size is kept relative to the icon)
+    if (state.content === "icon_text" && prev > 0) {
+      state.text_scale = Math.max(30, Math.min(120, Math.round(state.text_scale * prev / v)));
+      sliders.tscale && sliders.tscale();
+    }
+  });
   slider("rot", "rotation");
   slider("ox", "offset_x"); slider("oy", "offset_y");
   slider("kcoff", "kcOffset");

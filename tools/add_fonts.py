@@ -22,15 +22,15 @@ import screen_fonts as sf  # noqa: E402
 FONTS = ff.OUT
 
 
-def add(d: str, lic: str, cat: str) -> list[dict]:
+def add(d: str, lic: str, cat: str, weights: tuple = (400, 700)) -> list[dict]:
     name, files = ff.files_for(d, lic)
     got = {}
     for fn in files:
         data = ff.get(ff.RAW.format(lic=lic, d=d, f=urllib.request.quote(fn)))
-        for w, font in ff.static_instances(data).items():
+        for w, font in ff.static_instances(data, tuple(sorted(set(weights) | {400, 700}))).items():
             got.setdefault(w, font)
     wanted = sorted(got)
-    pick = {min(wanted, key=lambda w: abs(w - 400)), min(wanted, key=lambda w: abs(w - 700))}
+    pick = {min(wanted, key=lambda w: abs(w - t)) for t in weights}
     rows = []
     for w in sorted(pick):
         path = FONTS / f"{d}-{w}.ttf"
@@ -69,9 +69,9 @@ def main(args: list[str]) -> int:
     catalog = json.loads(cat_path.read_text("utf-8"))
     have = {(e["dir"], e["weight"]) for e in catalog}
     for spec in args:
-        d, lic, cat = spec.split(":")
+        d, lic, cat, *ws = spec.split(":")         # optional weights: dir:lic:category:900
         try:
-            for e in add(d, lic, cat):
+            for e in add(d, lic, cat, tuple(int(w) for w in ws) or (400, 700)):
                 if (e["dir"], e["weight"]) not in have:
                     catalog.append(e)
         except Exception as ex:  # noqa: BLE001
