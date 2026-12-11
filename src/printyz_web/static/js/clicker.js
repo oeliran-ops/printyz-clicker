@@ -1,6 +1,6 @@
 // Printyz web configurator. The server builds the REAL clicker (same engine as the print files);
 // this page only collects choices and draws the returned meshes.
-import { $, $$, el, optionGroup, dotImage } from "pz-ui";
+import { $, $$, el, optionGroup, dotImage, loadConfig } from "pz-ui";
 import { createViewer } from "pz-viewer";
 const NAMES = {
   modes: { flush: "שטוח צבעוני", raised: "בולט", engraved: "חרוט" },
@@ -320,7 +320,7 @@ function renderControls() {
 }
 
 async function init() {
-  cfg = await (await fetch("/api/config")).json();
+  cfg = await loadConfig("/api/config");
   state.colors = { ...cfg.defaults };
   state.mode = cfg.modes.includes("flush") ? "flush" : cfg.modes[0];
   state.keycap = cfg.keycaps[0];

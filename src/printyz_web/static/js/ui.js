@@ -46,3 +46,29 @@ export function swatchRow(container, colors, current, onPick) {
     container.append(b);
   }
 }
+
+// The configurator's settings. Right after a site update the server may still be preparing them (or
+// restarting): say so and keep trying instead of leaving an empty page.
+export async function loadConfig(url) {
+  const busy = document.querySelector("#busy");
+  const label = busy && busy.textContent;
+  const slow = setTimeout(() => {                 // a slow answer: say we are loading
+    if (busy) { busy.textContent = "טוען את אפשרויות העיצוב…"; busy.classList.add("on"); }
+  }, 500);
+  for (let tries = 0; ; tries++) {
+    try {
+      const r = await fetch(url, { cache: "no-store" });
+      if (r.ok) {
+        const data = await r.json();
+        clearTimeout(slow);
+        if (busy) { busy.textContent = label; busy.classList.remove("on"); }
+        return data;
+      }
+    } catch (e) { /* the server is restarting: try again */ }
+    if (busy) {
+      busy.textContent = tries < 40 ? "טוען את אפשרויות העיצוב…" : "האתר מתעדכן כרגע — נסו לרענן את הדף בעוד דקה";
+      busy.classList.add("on");
+    }
+    await new Promise((ok) => setTimeout(ok, tries < 40 ? 1500 : 5000));
+  }
+}

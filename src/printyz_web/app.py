@@ -230,6 +230,47 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
     _memo_lock = threading.RLock()               # one computation at a time (the geometry kernel is not
                                                  # thread safe)
 
+    # Drawings of the shapes / icons depend only on the code, so they are kept on disk too: after an
+    # update or restart the configurators open at once instead of after ~15-30 s of drawing.
+    import json as _json
+
+    _art_src = hashlib.sha1()
+    for _mod in ("geometry/symbols.py", "geometry/shape_clicker.py", "config/mechanical.py"):
+        _art_src.update((Path(engine.__file__).parents[1] / "printyz_clicker" / _mod).read_bytes())
+    _art_path = s.data_dir / "cache" / f"art-{_art_src.hexdigest()[:16]}.json"
+    try:
+        _art: dict = _json.loads(_art_path.read_text("utf-8"))
+    except (OSError, ValueError):
+        _art = {}
+    _art_dirty = [False]
+
+    def art(key: str, make):
+        """A shape / icon drawing (or other code-only value), cached in memory and on disk."""
+        if key not in _art:
+            _art[key] = make()
+            _art_dirty[0] = True
+        return _art[key]
+
+    def art_save() -> None:
+        if not _art_dirty[0]:
+            return
+        try:
+            _art_path.parent.mkdir(parents=True, exist_ok=True)
+            for old in _art_path.parent.glob("art-*.json"):
+                if old != _art_path:
+                    old.unlink(missing_ok=True)
+            tmp = _art_path.with_suffix(".tmp")
+            tmp.write_text(_json.dumps(_art), "utf-8")
+            tmp.replace(_art_path)
+            _art_dirty[0] = False
+        except OSError:
+            pass
+
+    def icon_svg(k: str) -> str:
+        from printyz_clicker.geometry.symbols import sketch_to_svg, symbol_sketch
+
+        return art(f"icon:{k}", lambda: sketch_to_svg(symbol_sketch(k)))
+
     def memo(name: str, make):
         import json as _json
 
@@ -238,6 +279,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         with _memo_lock:
             if _memo.get(name, (None,))[0] != key:
                 _memo[name] = (key, make())
+                art_save()
             return _memo[name][1]
 
     @app.get("/api/config")
@@ -245,7 +287,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
         return memo("config", make_config)
 
     def make_config():
-        from printyz_clicker.geometry.symbols import SYMBOLS, sketch_to_svg, symbol_sketch
+        from printyz_clicker.geometry.symbols import SYMBOLS
 
         pol = policy()
         reg = engine.fonts()
@@ -256,7 +298,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                 fams[f.family] = {"id": f.id, "family": f.family, "weight": f.weight, "hebrew": f.supports_hebrew,
                                   "latin": f.supports_latin}
         lib = db.get("hidden_symbols", [])
-        symbols = ([{"id": k, "name": v[0], "svg": sketch_to_svg(symbol_sketch(k))} for k, v in SYMBOLS.items()
+        symbols = ([{"id": k, "name": v[0], "svg": icon_svg(k)} for k, v in SYMBOLS.items()
                     if k not in lib] if pol.symbols_allowed else [])
         return {
             "colors": [{"name": c.name, "hex": c.hex} for c in pol.stock_colors()],
@@ -282,13 +324,14 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
     def make_shape_config():
         from printyz_clicker.geometry.shape_clicker import (MAX_SIZE, MIN_SIZE, SHAPE_CATEGORIES, SHAPES,
                                                              full_base_size, shape_outline)
-        from printyz_clicker.geometry.symbols import SYMBOL_CATEGORIES, SYMBOLS, sketch_to_svg, symbol_sketch
+        from printyz_clicker.geometry.symbols import SYMBOL_CATEGORIES, SYMBOLS, sketch_to_svg
 
         base = config()
         pol = policy()
         hidden = set(db.get("hidden_symbols", []))
-        shapes = [{"id": k, "name": v[0], "category": v[1], "svg": sketch_to_svg(shape_outline(k, 10)),
-                   "full": full_base_size(k)} for k, v in SHAPES.items()]
+        shapes = [{"id": k, "name": v[0], "category": v[1],
+                   "svg": art(f"shape:{k}", lambda k=k: sketch_to_svg(shape_outline(k, 10))),
+                   "full": art(f"full:{k}", lambda k=k: full_base_size(k))} for k, v in SHAPES.items()]
         icons, cats, seen = [], [], set()
         lib = icon_library()
         for cid, (cname, ids) in SYMBOL_CATEGORIES.items():
@@ -307,7 +350,7 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
                     it = next(x for x in lib if f"custom:{x['id']}" == i)
                     icons.append({"id": i, "name": it["name"], "svg": it["thumb"]})
                 else:
-                    icons.append({"id": i, "name": SYMBOLS[i][0], "svg": sketch_to_svg(symbol_sketch(i))})
+                    icons.append({"id": i, "name": SYMBOLS[i][0], "svg": icon_svg(i)})
         uniq = {i["id"]: i for i in icons}
         keep = set(shape.shape_fonts(pol))
         return {"colors": base["colors"], "defaults": base["defaults"],
@@ -923,6 +966,16 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
             raise HTTPException(404)
         return page(request, f"{doc}.html")
 
+    def _prime() -> None:
+        """Both configurators' settings are ready before the first visitor asks (after an update too)."""
+        for name, make in (("shape_config", make_shape_config), ("config", make_config)):
+            try:
+                memo(name, make)
+            except Exception:  # noqa: BLE001 - a visitor's request will build it (and show the error)
+                pass
+
+    if workers is None:
+        threading.Thread(target=_prime, name="prime-config", daemon=True).start()
     return app
 
 

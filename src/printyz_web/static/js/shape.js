@@ -1,6 +1,6 @@
 // Shape clicker configurator. The server builds the REAL clicker (same engine as the print files);
 // this page only collects choices and draws the returned meshes.
-import { $, $$, el, optionGroup, swatchRow, dotImage } from "pz-ui";
+import { $, $$, el, optionGroup, swatchRow, dotImage, loadConfig } from "pz-ui";
 import { createViewer } from "pz-viewer";
 
 const KINDS = { icon: "אייקון", icon_text: "אייקון + טקסט", text: "טקסט", image: "תמונה", svg: "SVG / לוגו", none: "ללא" };
@@ -813,7 +813,7 @@ for (const [id, take] of [["#img-drop", takeImage], ["#svg-drop", takeSvg]]) {
 
 // ------------------------------------------------------------------ init
 async function init() {
-  cfg = await (await fetch("/api/shape/config")).json();
+  cfg = await loadConfig("/api/shape/config");
   state.colors = { plate: "auto", content: cfg.defaults.legend, body: cfg.defaults.body, bottom: cfg.defaults.cap };
   $("#bottom-text").addEventListener("input", (e) => {
     state.bottomText = e.target.value.slice(0, 40);
