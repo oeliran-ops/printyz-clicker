@@ -276,3 +276,35 @@ def test_new_fonts_build_a_clicker(fonts):
         text = "Gin" if fam == "Baloo 2" else "שלום"
         res = build_shape_clicker(ShapeSpec(shape="circle", size=50, content="text", text=text, font_path=str(f.path)), fonts)
         assert res.ok and validate(res).passed, fam
+
+
+def test_picture_in_a_custom_shape_hugs_the_edge():
+    """A picture / logo in a custom shape: the button follows the drawing EDGE_MARGIN away (new designs);
+    orders saved before (scale_ref 'box') keep their wider margin."""
+    import numpy as np
+
+    from printyz_clicker.geometry.shape_clicker import EDGE_MARGIN, outline_params, content_sketch
+
+    from pathlib import Path
+    import tempfile
+
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M10 50 Q50 0 90 50 Q50 100 10 50 Z"/>'
+           '<circle cx="50" cy="50" r="10" fill="#fff"/></svg>')
+    with tempfile.TemporaryDirectory() as td:
+        f = Path(td) / "a.svg"
+        f.write_text(svg)
+        new = ShapeSpec(shape="outline", size=60, content="svg", svg_path=str(f), scale_ref="max")
+        old = ShapeSpec(shape="outline", size=60, content="svg", svg_path=str(f), scale_ref="box")
+        base, _ = content_sketch(new)
+        assert outline_params(new, base, 60)[1] == EDGE_MARGIN
+        assert outline_params(old, base, 60)[1] > EDGE_MARGIN
+        res = build_shape_clicker(new, None)
+        assert res.ok and validate(res).passed
+        cap = _part(res, "cap").solid
+        top = cap.bounding_box().max.Z
+        edge = max((x for x in cap.faces() if abs(x.center().Z - top) < 1e-3 and x.normal_at().Z > 0.9), key=lambda x: x.area)
+        E = np.array([(v.X, v.Y) for v in edge.outer_wire().positions([i / 800 for i in range(800)])])
+        C = np.array([(v.X, v.Y) for p in res.parts if p.role == "legend" for x in p.solid.faces() if x.normal_at().Z > 0.9
+                      for v in x.outer_wire().positions([i / 400 for i in range(400)])])
+        d = np.array([np.min(np.hypot(C[:, 0] - x, C[:, 1] - y)) for x, y in E])
+        assert d.min() > EDGE_MARGIN - 0.15 and np.median(d) < EDGE_MARGIN + 0.6

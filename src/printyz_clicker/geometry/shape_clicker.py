@@ -650,6 +650,11 @@ def outline_params(spec: ShapeSpec, base: Sketch, size: float) -> tuple[float, f
     n = max(1, len([ln for ln in spec.text.splitlines() if ln.strip()])) if spec.content == "text" else 1
     unit_h = bb.size.Y / n if spec.content == "text" else min(bb.size.X, bb.size.Y) * 0.6
     wg = SHAPE_CLICKER.wall + SHAPE_CLICKER.gap
+    if spec.content == "svg" and not spec.with_text and spec.scale_ref == "max":
+        # a picture / logo is one piece already: the button follows it EDGE_MARGIN away (no room lost
+        # around it, the details as big as the clicker allows). Orders saved before keep their margin.
+        border = EDGE_MARGIN
+        return (size - 2 * (border + wg)) / longest, border, 2.0 * border
     border = OUTLINE_BORDER
     for _ in range(3):                         # border depends on the scale, the scale on the border
         k = (size - 2 * (border + wg)) / longest
