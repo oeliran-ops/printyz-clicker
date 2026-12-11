@@ -307,4 +307,4 @@ def test_picture_in_a_custom_shape_hugs_the_edge():
         C = np.array([(v.X, v.Y) for p in res.parts if p.role == "legend" for x in p.solid.faces() if x.normal_at().Z > 0.9
                       for v in x.outer_wire().positions([i / 400 for i in range(400)])])
         d = np.array([np.min(np.hypot(C[:, 0] - x, C[:, 1] - y)) for x, y in E])
-        assert d.min() > EDGE_MARGIN - 0.15 and np.median(d) < EDGE_MARGIN + 0.6
+        assert d.min() > EDGE_MARGIN - 0.15 and np.median(d) < EDGE_MARGIN + 0.2 and d.max() < EDGE_MARGIN + 1.0

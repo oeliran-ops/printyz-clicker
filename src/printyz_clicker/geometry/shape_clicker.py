@@ -501,6 +501,9 @@ def place_content(spec: ShapeSpec, outline: Sketch, layers: list | None = None):
     ox, oy = max(-lim, min(lim, spec.offset_x)), max(-lim, min(lim, spec.offset_y))
     if spec.shape == "outline":
         ox = oy = 0.0                                           # the button follows the content
+        if _hugs(spec):
+            sx, sy = switch_spot(spec, effective_size(spec))
+            ox, oy = -sx, -sy
     bc = bb.center()
 
     def place(x, k):
@@ -654,13 +657,72 @@ def outline_params(spec: ShapeSpec, base: Sketch, size: float) -> tuple[float, f
         # a picture / logo is one piece already: the button follows it EDGE_MARGIN away (no room lost
         # around it, the details as big as the clicker allows). Orders saved before keep their margin.
         border = EDGE_MARGIN
-        return (size - 2 * (border + wg)) / longest, border, 2.0 * border
+        return (size - 2 * (border + wg)) / longest, border, 0.5 * border
     border = OUTLINE_BORDER
     for _ in range(3):                         # border depends on the scale, the scale on the border
         k = (size - 2 * (border + wg)) / longest
         border = min(3.2, max(1.6, 0.17 * unit_h * k))
     k = (size - 2 * (border + wg)) / longest
     return k, border, 2.0 * border
+
+
+def _hugs(spec: ShapeSpec) -> bool:
+    """A picture / logo (no text) in a custom shape, new designs: the outline follows the figure exactly."""
+    return spec.shape == "outline" and spec.content == "svg" and not spec.with_text and spec.scale_ref == "max"
+
+
+def switch_spot(spec: ShapeSpec, size: float) -> tuple[float, float]:
+    """Where the switch sits in a figure-hugging custom shape, relative to the middle of the drawing's
+    box (mm): the point nearest the middle where the switch's footprint fits inside the figure (its
+    thick part - a dog's body, not its chest), so the outline can follow the figure exactly. (0, 0)
+    when it fits in the middle, or when it fits nowhere (then the outline takes the footprint in)."""
+    return _cached(("switch_spot",) + _shape_key(spec), lambda: _switch_spot(spec, size))
+
+
+def _switch_spot(spec: ShapeSpec, size: float) -> tuple[float, float]:
+    import manifold3d as m
+
+    if not _hugs(spec):
+        return 0.0, 0.0
+    base, _ = content_sketch(spec)
+    if base is None:
+        return 0.0, 0.0
+    k, border, _ = outline_params(spec, base, size)
+    sk = Sketch(base.scale(k).faces())
+    bb = sk.bounding_box()
+    sk = Pos(-bb.center().X, -bb.center().Y) * (Rot(0, 0, max(-180.0, min(180.0, spec.rotation))) * sk)
+    xs = _to_xs(sk)
+    if xs is None:
+        return 0.0, 0.0
+    grown = xs.offset(border, m.JoinType.Round, circular_segments=32)        # the button, about
+    wg = SHAPE_CLICKER.wall + SHAPE_CLICKER.gap
+    foot = BODY_FOOTPRINT - 2 * wg
+    r = min(border, foot / 2)
+    need = m.CrossSection.square((foot - 2 * r, foot - 2 * r), center=True).offset(r, m.JoinType.Round,
+                                                                                    circular_segments=24)
+
+    def fits(x, y):
+        return (need.translate((x, y)) - grown).area() < 0.05
+
+    if fits(0.0, 0.0):
+        return 0.0, 0.0
+    region = grown.offset(-foot / 2, m.JoinType.Round, circular_segments=32)  # where its inner circle fits
+    if region.is_empty():
+        return 0.0, 0.0
+    x0, y0, x1, y1 = region.bounds()
+    import numpy as np
+
+    best = None
+    for x in np.arange(x0, x1 + 0.5, 0.5):
+        for y in np.arange(y0, y1 + 0.5, 0.5):
+            d = x * x + y * y
+            if best is not None and d >= best[0]:
+                continue
+            if (m.CrossSection.square((0.2, 0.2), center=True).translate((x, y)) ^ region).area() <= 0:
+                continue
+            if fits(x, y):
+                best = (d, float(x), float(y))
+    return (best[1], best[2]) if best else (0.0, 0.0)
 
 
 def outline_shape(spec: ShapeSpec, size: float) -> tuple[Sketch, list[str]]:
@@ -674,7 +736,13 @@ def outline_shape(spec: ShapeSpec, size: float) -> tuple[Sketch, list[str]]:
     sk = Pos(-bb.center().X, -bb.center().Y) * (Rot(0, 0, max(-180.0, min(180.0, spec.rotation))) * sk)
     # 2-D growth with Clipper (manifold3d): always terminates, unlike OCC offsets on complex glyphs
     wg = SHAPE_CLICKER.wall + SHAPE_CLICKER.gap
-    button = _grow_outline(sk, border, BODY_FOOTPRINT - 2 * wg, closing=closing)
+    foot = BODY_FOOTPRINT - 2 * wg
+    if _hugs(spec):
+        sx, sy = switch_spot(spec, size)
+        sk = Pos(-sx, -sy) * sk                  # the switch (origin) where it fits inside the figure
+        button = _grow_outline(sk, border, foot, closing=closing, smooth=False)
+    else:
+        button = _grow_outline(sk, border, foot, closing=closing)
     plate = inset(button, -wg) if button is not None else None       # the base: the button + wall + gap
     if plate is None:
         return Sketch() + Circle(size / 2), warnings + ["לא ניתן לבנות מתאר — הוצג עיגול. / outline failed: circle used."]
@@ -739,7 +807,7 @@ def inset(sk: Sketch, d: float) -> Sketch | None:
     return _from_xs(xs.offset(-d, m.JoinType.Round, circular_segments=40).simplify(0.05)) if xs else None
 
 
-def _grow_outline(sk: Sketch, border: float, foot: float, closing: float) -> Sketch | None:
+def _grow_outline(sk: Sketch, border: float, foot: float, closing: float, smooth: bool = True) -> Sketch | None:
     """Outer contours of `sk`, grown by `border`, plus the switch body's footprint; then a morphological
     closing that bridges gaps between letters / lines and rounds inner corners. Holes are filled."""
     import manifold3d as m
@@ -751,6 +819,8 @@ def _grow_outline(sk: Sketch, border: float, foot: float, closing: float) -> Ske
     xs = xs + m.CrossSection.square((2 * sq, 2 * sq), center=True)
     xs = xs.offset(border + closing, m.JoinType.Round, circular_segments=40)
     xs = xs.offset(-closing, m.JoinType.Round, circular_segments=40)
+    if not smooth:                             # a picture's outline: exactly the figure, border away
+        return _from_xs(xs.simplify(0.03))
     # smooth, even contour: an opening rounds off the bumps that letter tops and candle tips push out
     # (never thinner than the border - the content stays covered: only what lies outside border + the
     # rounding radius around the content is removed, and the content's own offset is added back)
@@ -1081,7 +1151,7 @@ def _shape_key(spec: ShapeSpec) -> tuple:
     """Everything the outline depends on."""
     if spec.shape != "outline":
         return (spec.shape, effective_size(spec))
-    return ("outline", effective_size(spec)) + _content_key(spec) + (round(spec.rotation, 2),)
+    return ("outline", effective_size(spec), spec.scale_ref) + _content_key(spec) + (round(spec.rotation, 2),)
 
 
 
