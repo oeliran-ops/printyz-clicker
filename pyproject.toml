@@ -8,11 +8,11 @@ version = "0.1.0"
 description = "PRINTYZ Clicker Studio - parametric MX clicker generator"
 requires-python = ">=3.11,<3.14"  # build123d/OCP wheels: 3.14 not supported yet
 dependencies = [
-    "build123d>=0.9",
+    "build123d>=0.9,<0.14",
     "fonttools>=4.40",
     "numpy>=1.26",
     "trimesh>=4.0",
-    "manifold3d>=2.4",
+    "manifold3d>=2.4,<4",
     "matplotlib>=3.8",
     "scipy>=1.11",
     "networkx>=3.0",

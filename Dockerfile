@@ -5,9 +5,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY pyproject.toml README.md ./
+# exact library versions the site was tested with: a new major version (e.g. manifold3d 4) must never
+# reach customers by itself on the next rebuild. Refresh with: pip freeze --exclude-editable > deploy/constraints.txt
+COPY deploy/constraints.txt ./constraints.txt
 COPY src ./src
 COPY customer/customer_policy.json ./customer/customer_policy.json
-RUN pip install --no-cache-dir -e ".[web]"
+RUN pip install --no-cache-dir -c constraints.txt -e ".[web]"
 ENV PRINTYZ_DATA_DIR=/data PYTHONUNBUFFERED=1
 VOLUME /data
 EXPOSE 8000
