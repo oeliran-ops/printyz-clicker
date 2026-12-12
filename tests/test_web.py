@@ -1062,3 +1062,78 @@ def test_a_stray_speck_far_from_the_drawing_is_left_out():
     m[305:309, 198:202] = True                    # a dot just under the drawing (like the dot of an i)
     out = _drop_strays(m)
     assert out[150, 150] and not out[12, 382] and out[306, 200]
+
+
+def _five_colour_kid() -> bytes:
+    """A cartoon with more colours than can be printed: black lines, white shirt, blue stripes, orange
+    hair and a skin-coloured face with dark eyes."""
+    import io
+
+    from PIL import Image, ImageDraw
+
+    im = Image.new("RGBA", (900, 1000), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.ellipse((180, 40, 720, 620), fill=(215, 130, 55, 255), outline=(10, 10, 10, 255), width=6)      # hair
+    d.ellipse((290, 180, 610, 560), fill=(244, 196, 165, 255), outline=(10, 10, 10, 255), width=5)    # face
+    d.ellipse((360, 320, 400, 360), fill=(70, 40, 25, 255))                                           # eyes
+    d.ellipse((500, 320, 540, 360), fill=(70, 40, 25, 255))
+    d.rounded_rectangle((120, 560, 780, 960), 80, fill=(250, 250, 250, 255), outline=(10, 10, 10, 255), width=6)
+    d.rectangle((140, 700, 760, 740), fill=(20, 70, 210, 255))                                        # stripe
+    for x in range(200, 720, 60):                                                                     # folds
+        d.line((x, 760, x + 10, 940), fill=(10, 10, 10, 255), width=4)
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_more_colours_than_printable_keep_a_skin_face():
+    """Four colours for a five-colour picture: hair and skin merge, and the face is printed in a
+    skin-friendly filament (beige), never orange; the eyes stay dark; white, black and blue stay."""
+    from printyz_web import shape as sh
+    from printyz_web.palette import STANDARD_PALETTE
+
+    r = sh.image_to_svg(_five_colour_kid(), False, list(STANDARD_PALETTE), 4)
+    cols = set(r["colors"])
+    assert "#FF6F00" not in cols and "#F5DEB3" in cols
+    assert {"#1E5BD8"} <= cols and len(cols & {"#FFFFFF", "#F2F2F2"}) == 1 and len(cols & {"#000000", "#2B2B2B"}) == 1
+
+
+def test_small_dark_letters_are_not_cleaned_away():
+    """Cleaning glints never takes a small dark mark (a yod, a dot, a hyphen) off a light area."""
+    import numpy as np
+
+    from printyz_web.shape import _clean_blotches
+
+    labels = np.zeros((200, 200), np.int16)          # 0 = white area
+    labels[90:100, 90:96] = 1                         # a small blue letter
+    labels[20:24, 20:24] = 2                          # a small skin-coloured glint on white
+    labels[150:160, 10:190] = 3                       # a black line
+    mask = np.ones((200, 200), bool)
+    centres = [(250, 250, 250), (30, 90, 210), (255, 255, 255), (10, 10, 10)]
+    out = _clean_blotches(labels, mask, centres)
+    assert (out[90:100, 90:96] == 1).all() and (out[150:160, 10:190] == 3).all()
+
+
+@pytest.mark.slow
+def test_thin_lines_of_a_cartoon_are_printed_at_a_small_size():
+    """A cartoon's thin black lines (shirt folds) are kept and widened to one printed line - not dropped
+    with the outline around the figure."""
+    import json
+
+    import trimesh
+
+    from printyz_web import shape as sh
+    from printyz_web.palette import STANDARD_PALETTE
+    from printyz_clicker.config.customer_policy import CustomerPolicy
+
+    pol = CustomerPolicy().to_dict()
+    pol["colors"] = [{"name": n, "hex": h, "in_stock": True} for n, h in STANDARD_PALETTE]
+    r = sh.image_to_svg(_five_colour_kid(), False, list(STANDARD_PALETTE), 4)
+    spec, svg, err = sh.sanitize({"shape": "outline", "size": 40, "content": "svg", "svg": r["svg"],
+                                  "svg_source": "image", "scale_ref": "max"}, CustomerPolicy.from_dict(pol), [])
+    res = sh._build(spec, svg, fast=True)
+    black = [p for p in res.parts if p.role == "legend" and p.color in ("#000000", "#2B2B2B")]
+    assert black
+    m = trimesh.Trimesh(black[0].mesh.vertices, black[0].mesh.faces, process=False)
+    assert m.volume / 0.6 > 15.0                      # mm² of black: eyes AND the folds, widened
+    assert len(m.split(only_watertight=False)) >= 8   # the separate folds are still there

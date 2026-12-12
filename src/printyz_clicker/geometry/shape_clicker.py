@@ -721,6 +721,37 @@ class _Touch:
         return out
 
 
+def _thicken_lines(xs: list, content) -> list:
+    """A colour that is line art (a cartoon's black outlines: mostly lines thinner than one printed line)
+    is widened evenly to about MIN_COLOUR_LINE - into the colours next to it, inside the drawing - so
+    the slicer prints the lines instead of dropping them. Evenly: the lines stay smooth and unbroken.
+    Colours of areas (letters, patches) are left exactly as drawn."""
+    import manifold3d as m
+
+    jt = m.JoinType.Round
+    r = MIN_COLOUR_LINE / 2
+    order = sorted(range(len(xs)), key=lambda k: -xs[k].area())
+    for i in order:
+        x = xs[i]
+        if x.is_empty() or x.area() <= 0:
+            continue
+        thin = x - x.offset(-r * 0.9, jt, circular_segments=16).offset(r * 0.9, jt, circular_segments=16)
+        if thin.area() < 0.5 * x.area():                    # areas, not line art
+            continue
+        per = sum(math.dist(p[j], p[(j + 1) % len(p)]) for p in thin.to_polygons() for j in range(len(p)))
+        width = 2 * thin.area() / per if per > 0 else MIN_COLOUR_LINE
+        if width >= MIN_COLOUR_LINE * 0.9:
+            continue
+        grow = (MIN_COLOUR_LINE - width) / 2
+        wide = x.offset(grow, jt, circular_segments=24) ^ content
+        add = wide - x
+        xs[i] = wide
+        for k in range(len(xs)):
+            if k != i and not xs[k].is_empty():
+                xs[k] = xs[k] - add
+    return xs
+
+
 def _split_layers(layers: list, ckey: tuple, place, content) -> list:
     """The colour layers placed like the content and cut to it, so together they fill exactly the
     pocket: what the content gained (thickened lines) goes to the layer it touches most."""
@@ -739,25 +770,24 @@ def _split_layers(layers: list, ckey: tuple, place, content) -> list:
         add.setdefault(best, []).append(piece)
     for k, pcs in add.items():
         xs[k] = m.CrossSection.batch_boolean([xs[k]] + pcs, m.OpType.Add)
-    # a colour line thinner than one printed line on the drawing's OUTER edge (the dark rim a picture's
-    # soft edge leaves around a white border) is not part of the design: it joins the colour it lies
-    # against. Lines inside the drawing (an outline around a paw) are part of it and stay as drawn.
+    # a colour line thinner than one printed line ON the drawing's OUTER edge (the dark rim a picture's
+    # soft edge leaves around a white border) is not part of the design: that part joins the colour it
+    # lies against. Only the part on the edge - the lines inside that start at the outline (a shirt's
+    # folds, a hand's outline) are the drawing and stay.
     r = MIN_COLOUR_LINE / 2
     jt = m.JoinType.Round
     edge = content - content.offset(-0.3, jt, circular_segments=16)          # the drawing's outer rim
-    edge_t = _Touch([edge])
     for i in range(len(xs)):
         if xs[i].is_empty():
             continue
         thin = xs[i] - xs[i].offset(-r, jt, circular_segments=16).offset(r, jt, circular_segments=16)
-        pieces = [pc for pc in thin.decompose() if pc.area() >= 1e-4]
+        rim = thin ^ edge
+        pieces = [pc for pc in rim.decompose() if pc.area() >= 1e-4]
         if not pieces:
             continue
         others = _Touch([x if k != i else m.CrossSection() for k, x in enumerate(xs)])
         moved: dict = {}
         for piece in pieces:
-            if edge_t.areas(piece).get(0, 0.0) <= 0.3 * piece.area():
-                continue
             near = others.areas(piece.offset(0.15, jt, circular_segments=12))
             if not near or max(near.values()) <= 1e-6:
                 continue
@@ -767,6 +797,7 @@ def _split_layers(layers: list, ckey: tuple, place, content) -> list:
             xs[i] = xs[i] - m.CrossSection.batch_boolean(gone, m.OpType.Add)
             for k, pcs in moved.items():
                 xs[k] = m.CrossSection.batch_boolean([xs[k]] + pcs, m.OpType.Add)
+    xs = _thicken_lines(xs, content)
     # what moving pieces between colours leaves: crumbs and hair-thin slivers - no geometry can be made
     # of them (degenerate faces), and they would not print anyway
     eps = 0.01
@@ -823,13 +854,42 @@ def switch_spot(spec: ShapeSpec, size: float) -> tuple[float, float]:
 
 
 def _switch_spot(spec: ShapeSpec, size: float) -> tuple[float, float]:
+    found = _spot_search(spec, size)
+    return (found[0], found[1]) if found else (0.0, 0.0)
+
+
+def hug_min_size(spec: ShapeSpec) -> float:
+    """The smallest size (whole mm) at which the switch fits INSIDE a figure-hugging custom shape - smaller,
+    the outline would need a square added under the figure. 0 when it fits nowhere up to MAX_SIZE (then
+    the square is added) or when the shape does not hug. Cached per drawing."""
+    if not _hugs(spec):
+        return 0.0
+    key = ("hug_min",) + _content_key(spec) + (round(spec.rotation, 2),)
+
+    def make():
+        if _spot_search(spec, MAX_SIZE) is None:
+            return 0.0
+        if _spot_search(spec, MIN_SIZE) is not None:
+            return float(MIN_SIZE)
+        lo, hi = float(MIN_SIZE), float(MAX_SIZE)            # lo: does not fit, hi: fits
+        while hi - lo > 1.0:
+            mid = math.floor((lo + hi) / 2)
+            if mid <= lo:
+                break
+            lo, hi = (lo, float(mid)) if _spot_search(spec, mid) is not None else (float(mid), hi)
+        return hi
+    return _cached(key, make)
+
+
+def _spot_search(spec: ShapeSpec, size: float):
+    """(x, y) where the switch's footprint fits inside the figure (nearest the middle), or None."""
     import manifold3d as m
 
     if not _hugs(spec):
-        return 0.0, 0.0
+        return None
     xs = _scaled_content(spec, size)
     if xs is None:
-        return 0.0, 0.0
+        return None
     xs = _outer(xs)
     _, border, _ = outline_params(spec, content_xs(spec)[0], size)
     grown = xs.offset(border, m.JoinType.Round, circular_segments=32)        # the button, about
@@ -846,7 +906,7 @@ def _switch_spot(spec: ShapeSpec, size: float) -> tuple[float, float]:
         return 0.0, 0.0
     region = grown.offset(-foot / 2, m.JoinType.Round, circular_segments=32)  # where its inner circle fits
     if region.is_empty():
-        return 0.0, 0.0
+        return None
     x0, y0, x1, y1 = region.bounds()
     import numpy as np
 
@@ -860,7 +920,7 @@ def _switch_spot(spec: ShapeSpec, size: float) -> tuple[float, float]:
                 continue
             if fits(x, y):
                 best = (d, float(x), float(y))
-    return (best[1], best[2]) if best else (0.0, 0.0)
+    return (best[1], best[2]) if best else None
 
 
 def _scaled_content(spec: ShapeSpec, size: float):
@@ -1058,6 +1118,9 @@ def effective_size(spec: ShapeSpec) -> float:
     size = max(MIN_SIZE, min(MAX_SIZE, spec.size))
     if spec.shape != "outline" and spec.shape in SHAPES:
         size = max(size, float(full_base_size(spec.shape)))
+    elif spec.shape == "outline" and _hugs(spec):
+        # the button follows the figure exactly: big enough that the switch fits inside the figure
+        size = max(size, hug_min_size(spec))
     elif spec.shape == "outline":
         bb = _cached(("content-bb",) + _content_key(spec), lambda: _content_bb(spec))
         if bb is not None:

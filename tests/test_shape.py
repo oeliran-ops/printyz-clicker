@@ -344,3 +344,21 @@ def test_custom_shape_outline_is_one_piece_even_with_parts_far_apart(tmp_path):
     spec = ShapeSpec(shape="outline", size=50, content="svg", svg_path=str(f), scale_ref="max")
     outline, _ = plate_outline(spec)
     assert len(outline.faces()) == 1
+
+
+def test_hugging_shape_grows_until_the_switch_fits_inside_the_figure(tmp_path):
+    """A narrow figure at a small size: the size is raised to the smallest at which the switch fits
+    inside the figure - the outline then follows the figure, no square is added under it."""
+    from printyz_clicker.geometry.shape_clicker import (MIN_SIZE, ShapeSpec, effective_size, hug_min_size,
+                                                        plate_outline)
+
+    f = tmp_path / "tall.svg"
+    f.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+                 '<rect x="35" y="0" width="30" height="100" rx="8"/></svg>')
+    spec = ShapeSpec(shape="outline", size=30, content="svg", svg_path=str(f), scale_ref="max")
+    need = hug_min_size(spec)
+    assert need > MIN_SIZE and effective_size(spec) == need
+    spec.size = need
+    outline, _ = plate_outline(spec)
+    bb = outline.bounding_box()
+    assert bb.size.Y > 2.5 * bb.size.X * 0.9 and len(outline.faces()) == 1     # still the tall figure

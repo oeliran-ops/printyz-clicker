@@ -930,8 +930,12 @@ def preview(data: dict, policy_d: dict, pricing_d: dict, lib: list[dict]) -> dic
     if errors:
         out["price"], out["price_lines"] = shape_price(spec.size, pricing_d)
         return out
+    asked = spec.size
     res = _build(spec, svg, switches=bool(data.get("show_switch")), fast=True)
     out["size"] = spec.size
+    if spec.shape == "outline" and spec.size > asked + 0.5:
+        out["warnings"].append(f"הגודל הוגדל ל־{spec.size:g} מ\"מ – הגודל הקטן ביותר שבו המתג נכנס בתוך הציור, "
+                               "כך שהקליקר בדיוק בצורת הציור.")
     out["scale_pct"] = getattr(res, "fitted_scale_pct", None)       # the design size that fits
     out["price"], out["price_lines"] = shape_price(spec.size, pricing_d)
     if res.errors or not res.parts:
@@ -941,7 +945,7 @@ def preview(data: dict, policy_d: dict, pricing_d: dict, lib: list[dict]) -> dic
     out["plate_color"] = spec.plate_color
     rep = validate(res, mesh_checks=False)
     out["errors"] = customer_errors(rep)
-    out["warnings"] = sorted({w.split(" / ")[0] for w in res.warnings + spec.warnings})[:4]
+    out["warnings"] = out["warnings"] + sorted({w.split(" / ")[0] for w in res.warnings + spec.warnings})[:4]
     out["parts"] = [_mesh_payload(pt) for pt in res.parts]
     return out
 
@@ -1118,6 +1122,8 @@ IMAGE_SAME_DE = 22.0       # Lab distance under which two picture colours are on
 IMAGE_SAME_CHROMA = 10.0   # ...but only if their tint differs less than this (Lab a/b): white and a pale
                            # beige, or grey and a pale blue, are close in lightness yet different colours
 IMAGE_BLEND_DE = 12.0      # a colour this close to the line between two others is an edge blend
+IMAGE_NEUTRAL = 7.0        # a colour with less tint (Lab chroma) than this is neutral: white, grey, black
+IMAGE_TINTED = 15.0        # a pixel with more tint than this is a colour (skin, pale blue), not a neutral
 IMAGE_MIN_SHARE = 0.03     # a picture colour covering less of the drawing joins the nearest colour
 
 
@@ -1175,6 +1181,17 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False, p
                     pick = np.where(better, np.where(t < 0.5, a, b), pick)
             lab = lab.copy()
             lab[far] = np.where(best < IMAGE_BLEND_DE, pick, lab[far])
+        # a clearly tinted pixel (skin, a pale blue) never joins a NEUTRAL colour (white, grey, black)
+        # while a tinted colour exists: a face's light skin stays skin, not white patches
+        chroma_c = np.hypot(c[:, 1], c[:, 2])
+        neutral = (chroma_c < IMAGE_NEUTRAL) & (c[:, 0] > 60)     # white / light grey (dark eyes may be black)
+        if neutral.any() and (~neutral).any():
+            tinted = (np.hypot(px[:, 1], px[:, 2]) > IMAGE_TINTED) & neutral[lab]
+            if tinted.any():
+                cols = np.nonzero(~neutral)[0]
+                d = ((px[tinted][:, None, :] - c[cols][None]) ** 2).sum(2)
+                lab = lab.copy()
+                lab[tinted] = cols[np.argmin(d, axis=1)]
         labels = np.full(mask.shape, -1, dtype=np.int16)
         labels[mask] = lab
         return lab, labels
@@ -1297,6 +1314,84 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False, p
     return np.array(c_rgb), labels
 
 
+def _is_skin(lab) -> bool:
+    """A skin tone (any complexion lighter than deep brown): warm hue, moderate colour."""
+    import math
+
+    L, a, b = (float(v) for v in lab)
+    chroma, hue = math.hypot(a, b), math.degrees(math.atan2(b, a))
+    return L > 45 and 8 <= chroma <= 45 and 25 <= hue <= 80 and a > 3
+
+
+def _skin_filament(lab) -> bool:
+    """A filament a face can be printed in: light and softly warm (beige, peach, sand) - not orange."""
+    import math
+
+    L, a, b = (float(v) for v in lab)
+    chroma, hue = math.hypot(a, b), math.degrees(math.atan2(b, a))
+    return L > 62 and 8 <= chroma <= 45 and 20 <= hue <= 95
+
+
+def _merged_shade(px_rgb):
+    """The colour a group of pixels is shown in: its dominant shade; when the group holds two or more
+    distinct shades (two colours of the picture merged), the skin tone among them if there is one, else
+    the biggest of them."""
+    import numpy as np
+
+    if len(px_rgb) < 50:
+        return None
+    px = _lab(px_rgb.astype(float))
+    peaks = _colour_peaks(px, 4, share=0.06, apart=15.0)
+    if len(peaks) < 2:                               # one colour: its dominant shade stays
+        return None
+    skin = [p for p in peaks if _is_skin(p)]
+    if not skin or _is_skin(peaks[0]):
+        return None
+    pick = skin[0]
+    near = np.sqrt(((px - pick) ** 2).sum(1)) < 8.0
+    return px_rgb[near].mean(0) if near.sum() >= 20 else px_rgb.mean(0)
+
+
+def _clean_blotches(labels, mask, centres):
+    """Small islands of a light colour inside another colour (the white glints a photo-like face or
+    hand leaves after splitting into a few colours) join the colour around them. Dark islands stay -
+    eyes, pupils and line ends are details - and so does anything ringed by a dark line (a shirt
+    button, a letter's counter)."""
+    import numpy as np
+    from scipy import ndimage
+
+    total = int(mask.sum())
+    if not total:
+        return labels
+    small = max(12, int(0.0025 * total))
+    light = _lab(np.asarray(centres, dtype=float))[:, 0]
+    dark = int(np.argmin(light))
+    out = labels.copy()
+    ring = ndimage.generate_binary_structure(2, 2)
+    for c in range(len(centres)):
+        if c == dark:
+            continue
+        comp, n = ndimage.label(out == c)
+        if not n:
+            continue
+        sizes = ndimage.sum(np.ones_like(comp), comp, index=np.arange(1, n + 1))
+        for k in np.nonzero(sizes < small)[0]:
+            part = comp == k + 1
+            edge = ndimage.binary_dilation(part, ring) & ~part
+            around = out[edge]
+            around = around[around >= 0]
+            if not len(around):
+                continue
+            vals, cnt = np.unique(around, return_counts=True)
+            major = int(vals[np.argmax(cnt)])
+            if major == dark or major == c or cnt.max() < 0.6 * len(around):
+                continue
+            if light[c] < light[major] + 5:          # only a glint (lighter than around): a dark letter stays
+                continue
+            out[part] = major
+    return out
+
+
 def _colour_peaks(px, n: int, share: float = 0.01, apart: float = 10.0) -> list:
     """Up to n flat colours of a picture (Lab pixels): the fullest cells of a coarse Lab histogram, each
     at least `apart` from the ones taken, each covering at least `share` of the pixels."""
@@ -1385,8 +1480,22 @@ def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]]
     labels = np.asarray(lab_img).astype(np.int16) - 1
     labels[~mask] = -1
     labels = _absorb_rim(labels, mask)
+    labels = _clean_blotches(labels, mask, centres)
     order = sorted(range(len(centres)), key=lambda i: -(labels == i).sum())
+    # a colour that is really two merged ones (more colours in the picture than can be printed: orange
+    # hair and a pale skin) is shown as ONE of them, never as a shade of neither: a face's skin tone
+    # first (a face must not turn orange), else its biggest shade
+    shades = [_merged_shade(rgb[labels == i]) for i in range(len(centres))]
+    centres = [centres[i] if shades[i] is None else shades[i] for i in range(len(centres))]
     hexes = ["#%02X%02X%02X" % tuple(int(round(v)) for v in centres[i]) for i in order]
+    if pal:                                    # a face is printed in a skin-friendly filament
+        for n, i in enumerate(order):
+            lab = _lab(np.asarray(centres[i], dtype=float))
+            if _is_skin(lab):
+                soft = [h for h in pal if _skin_filament(_lab(np.array(_rgb(h), dtype=float)))
+                        and h not in hexes]
+                if soft:
+                    hexes[n] = min(soft, key=lambda h: _de2000(lab, _lab(np.array(_rgb(h), dtype=float))))
     # a very busy picture is simplified automatically (smaller specks left out, smoother outlines) -
     # the figure and its main details stay; only if even that is not enough is it refused
     for min_area, smooth in ((24.0, 0.25), (80.0, 0.5), (200.0, 0.9), (480.0, 1.4)):
