@@ -21,6 +21,14 @@ UI: ui/main_window.py ← ui/controller.py (בנייה ברקע, debounce) ← u
              ──►  export_all()      export/             STL / STEP / 3MF / JSON / דוח
 ```
 
+## קליקר צורה: תצוגה מהירה מול הזמנה
+- התוכן (ציור, לוגו, טקסט) ממוקם **פעם אחת** כחתך דו־ממדי (Clipper, `_place_xs` ב־`geometry/shape_clicker.py`).
+  תמונות ו־SVG נקראים ישר לפוליגונים (`symbols.svg_xs`), בלי מעבר דרך שרטוט CAD.
+- **תצוגה באתר** (`build_shape_clicker(..., fast=True)`): הכיס בכפתור והאינליים נבנים כרשתות (manifold3d)
+  מאותו חתך בדיוק; `Part.fast=True`, והבדיקות בודקות את הרשת (אטומה, עקבית, נפח חיובי).
+- **הזמנה וייצוא** (`fast=False`): אותו חתך הופך למוצקי CAD ונבדק כרגיל (`is_valid`), ומהם נוצר קובץ Bambu.
+- הבדיקה `test_quick_preview_has_exactly_the_order_geometry` מוודאת שהנפחים זהים בשני המסלולים.
+
 ## מערכת צירים ומידות
 - מ״מ בלבד. מרכז הגוף ב־(0,0); z=0 תחתית הגוף.
 - `pitch = upper_recess + partition = 20.75 + 1.75 = 22.50` (מחיצה 1.75 כמו במודל MakerWorld; ניתנת לשינוי 0.8–3.0).

@@ -90,7 +90,6 @@
         <div class="drop" id="img-drop">גררו לכאן תמונה, או
         <div class="row-btns">
           <label class="btn">בחירת תמונה<input id="img-file" type="file" accept="image/png,image/jpeg,image/webp" hidden></label>
-          <button class="btn" type="button" id="img-invert" hidden aria-pressed="false">הפוך צבעים</button>
         </div></div>
         <p class="muted small" id="img-name"></p>
         <img id="img-preview" alt="כך הציור יודפס" hidden class="img-preview">
@@ -202,7 +201,8 @@
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div class="pricebar"><div class="wrap">
   <div><div class="muted" style="font-size:13px">מחיר</div><div class="price" id="price" aria-live="polite">—</div></div>
-  <div class="navbtns"><button class="btn" type="button" id="undo" disabled title="ביטול השינוי האחרון בעיצוב">↶ ביטול</button>
+  <div class="navbtns"><button class="btn undo" type="button" id="undo" disabled title="ביטול השינוי האחרון בעיצוב" aria-label="ביטול השינוי האחרון">↶<span> ביטול</span></button>
+  <button class="btn undo" type="button" id="redo" disabled title="החזרת השינוי שבוטל" aria-label="החזרת השינוי שבוטל">↷<span> חזרה</span></button>
   <button class="btn primary" type="button" id="next">המשך</button></div>
 </div></div>
 <script type="module" src="{{ asset('js/shape.js') }}"></script>

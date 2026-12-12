@@ -544,10 +544,55 @@ MAX_SVG_LOOPS = 400
 MAX_SVG_POINTS = 600
 
 
+_SVG_XS: dict = {}
+
+
+def svg_xs(path: str, normalise: bool = False):
+    """The filled shapes of an SVG file as a Clipper cross-section (manifold3d), with warnings:
+    (xs, warnings). In the SVG's own coordinates (y flipped) unless `normalise` (the 10-unit box, centred,
+    exactly like svg_sketch). Cached per file content: this is the fast route for pictures and logos,
+    no CAD geometry is made. Raises SvgImportError like svg_sketch."""
+    import hashlib
+
+    data = Path(path).read_bytes()
+    key = hashlib.sha1(data).hexdigest()
+    hit = _SVG_XS.get(key)
+    if hit is None:
+        while len(_SVG_XS) >= 64:
+            _SVG_XS.pop(next(iter(_SVG_XS)))
+        hit = _SVG_XS[key] = _svg_xs(path)
+    xs, warnings = hit
+    if not normalise:
+        return xs, list(warnings)
+    x0, y0, x1, y1 = xs.bounds()
+    s = 10.0 / max(x1 - x0, y1 - y0)
+    return xs.translate((-(x0 + x1) / 2, -(y0 + y1) / 2)).scale((s, s)), list(warnings)
+
+
 def svg_sketch(path: str, normalise: bool = True) -> tuple[Sketch, list[str]]:
     """Import filled shapes from an SVG file. Returns (sketch, warnings). Raises SvgImportError
     for files that cannot become printable geometry (spec 20). normalise=False keeps the SVG's own
     coordinates (y flipped), so several files of one drawing (colour layers) stay aligned."""
+    from .shape_clicker import _from_xs
+
+    total, warnings = svg_xs(path)
+    sk = _from_xs(total)
+    if sk is None:
+        raise SvgImportError("הצורות בקובץ מבטלות זו את זו. / shapes cancel out.")
+    if not normalise:
+        return sk, warnings
+    bb = sk.bounding_box()
+    s = 10.0 / max(bb.size.X, bb.size.Y)           # normalise into the 10-unit box
+    sk = Sketch(sk.scale(s).faces())
+    bb = sk.bounding_box()
+    sk = Sketch((Pos(-bb.center().X, -bb.center().Y) * sk).faces())
+    tiny = [f for f in sk.faces() if f.area < 0.6]
+    if tiny:
+        warnings.append(f"{len(tiny)} חלקים קטנים מאוד — ייתכן שלא יודפסו. / {len(tiny)} tiny parts may not print.")
+    return sk, warnings
+
+
+def _svg_xs(path: str):
     import re
 
     from matplotlib.path import Path as MPath
@@ -617,22 +662,10 @@ def svg_sketch(path: str, normalise: bool = True) -> tuple[Sketch, list[str]]:
         total = xs if total is None else total + xs
     if total is None or total.is_empty():
         raise SvgImportError("לא נמצאו צורות מלאות בקובץ. / no filled shapes found.")
-    from .shape_clicker import _from_xs
-
-    sk = _from_xs(total.simplify(size * 0.0004))
-    if sk is None:
+    total = total.simplify(size * 0.0004)
+    if total.is_empty() or total.area() <= 0:
         raise SvgImportError("הצורות בקובץ מבטלות זו את זו. / shapes cancel out.")
-    if not normalise:
-        return sk, warnings
-    bb = sk.bounding_box()
-    s = 10.0 / max(bb.size.X, bb.size.Y)           # normalise into the 10-unit box
-    sk = Sketch(sk.scale(s).faces())
-    bb = sk.bounding_box()
-    sk = Sketch((Pos(-bb.center().X, -bb.center().Y) * sk).faces())
-    tiny = [f for f in sk.faces() if f.area < 0.6]
-    if tiny:
-        warnings.append(f"{len(tiny)} חלקים קטנים מאוד — ייתכן שלא יודפסו. / {len(tiny)} tiny parts may not print.")
-    return sk, warnings
+    return total, warnings
 
 
 def svg_cache_key(path: str) -> tuple[str, float]:

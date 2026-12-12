@@ -290,6 +290,93 @@ def _content_sketch(spec: ShapeSpec) -> tuple[Sketch | None, list[str]]:
     return Sketch(sk.faces()), warnings
 
 
+def _svg_only(spec: ShapeSpec) -> bool:
+    """A picture / logo without text: it never needs CAD geometry until the very end (fast route)."""
+    return spec.content == "svg" and not (spec.with_text and spec.text.strip()) and bool(
+        spec.svg_layers or spec.svg_path)
+
+
+def _svg_layer_xs(spec: ShapeSpec) -> tuple[list, list[str]]:
+    """The colour layers of a picture / logo as cross-sections, each minus the layers painted over it,
+    normalised together into the 10-unit box (exactly like svg_layer_sketches)."""
+    import manifold3d as m
+
+    from .symbols import svg_xs
+
+    raw, warnings = [], []
+    for f in spec.svg_layers:
+        xs, w = svg_xs(f)
+        raw.append(xs)
+        warnings += w
+    union = m.CrossSection.batch_boolean(raw, m.OpType.Add)
+    x0, y0, x1, y1 = union.bounds()
+    s = 10.0 / max(x1 - x0, y1 - y0, 1e-9)
+    out = []
+    for i, xs in enumerate(raw):
+        later = raw[i + 1:]
+        if later:
+            xs = xs - m.CrossSection.batch_boolean(later, m.OpType.Add)
+        out.append(xs.translate((-(x0 + x1) / 2, -(y0 + y1) / 2)).scale((s, s)))
+    return out, warnings
+
+
+def content_xs(spec: ShapeSpec):
+    """(cross-section or None, warnings): the content in the same frame as content_sketch. Pictures and
+    logos are read straight from the SVG into Clipper (no CAD round trip); text goes through its sketch."""
+    return _cached(("content_xs",) + _content_key(spec), lambda: _content_xs(spec))
+
+
+def _content_xs(spec: ShapeSpec):
+    import manifold3d as m
+
+    if _svg_only(spec):
+        from .symbols import svg_xs
+
+        if len(spec.svg_layers) > 1:
+            layers, w = _cached(("layer_xs",) + _content_key(spec), lambda: _svg_layer_xs(spec))
+            return m.CrossSection.batch_boolean(layers, m.OpType.Add), w
+        return svg_xs(spec.svg_path or spec.svg_layers[0], normalise=True)
+    base, warnings = content_sketch(spec)
+    return (_sketch_xs(base) if base is not None else None), warnings
+
+
+def content_layers_xs(spec: ShapeSpec):
+    """The content's parts that get their own colour, as cross-sections in the content frame: the colour
+    layers of a picture, or the picture and each text line. None when the content is one colour."""
+    def make():
+        if spec.content == "svg" and len(spec.svg_layers) > 1:
+            if _svg_only(spec):
+                return _cached(("layer_xs",) + _content_key(spec), lambda: _svg_layer_xs(spec))[0]
+            layers, _ = svg_layer_sketches(spec)
+            return [_sketch_xs(x) if x.faces() else None for x in layers]
+        pieces, _ = content_parts(spec)
+        if len(pieces) > 1:
+            return [_sketch_xs(x) if x.faces() else None for _, x in pieces]
+        return None
+    return _cached(("parts_xs",) + _content_key(spec), make)
+
+
+def _outer(xs):
+    """The cross-section with its holes filled (outer contours only)."""
+    import manifold3d as m
+
+    outs = [p for p in xs.to_polygons() if len(p) >= 3 and _poly_area(p) > 0]
+    return m.CrossSection([p.tolist() if hasattr(p, "tolist") else p for p in outs], m.FillRule.NonZero)
+
+
+def _poly_area(p) -> float:
+    return 0.5 * sum(float(x0) * float(y1) - float(x1) * float(y0)
+                     for (x0, y0), (x1, y1) in zip(p, list(p[1:]) + [p[0]]))
+
+
+def _span(base) -> tuple[float, float, float, float]:
+    """(min x, min y, max x, max y) of a sketch or a cross-section."""
+    if hasattr(base, "bounds"):
+        return tuple(base.bounds())
+    bb = base.bounding_box()
+    return bb.min.X, bb.min.Y, bb.max.X, bb.max.Y
+
+
 def content_parts(spec: ShapeSpec) -> tuple[list, list[str]]:
     """[("picture" | "line", sketch)] in the content's own frame (their union is content_sketch): each
     text line apart, so it can be printed in its own colour. Icon + text: the text block is
@@ -470,32 +557,55 @@ def _printable_drawing(xs) -> tuple:
 
 def place_content(spec: ShapeSpec, outline: Sketch, layers: list | None = None):
     """Scale, rotate and move the content, then keep it inside the button (with EDGE_MARGIN) - it never
-    reaches past the edge. With `layers` (normalised like the content) the same placement is applied to
-    each and the result is (list of layer sketches, warnings). Placement and clipping run on Clipper
-    cross-sections; the result becomes a sketch once, at the end."""
+    reaches past the edge. With `layers` (any non-None value) the result is the content's colour parts
+    (content_layers_xs) placed the same way: (list of layer sketches, warnings)."""
+    content, parts, warnings = place_all(spec, outline, split=layers is not None)
+    return (parts if layers is not None else content), warnings
+
+
+def place_all(spec: ShapeSpec, outline: Sketch, split: bool = True):
+    """(content sketch or None, [colour part sketches] or None, warnings): the content placed once, and
+    its colour parts (when it has several) cut from that same placement."""
+    xs, parts, warnings = _place_xs(spec, outline, split)
+    if xs is None:
+        return None, None, warnings
+    sk = _from_xs(xs)
+    if sk is None:
+        return None, None, warnings + ["העיצוב יצא מחוץ לצורה. / content is outside the shape."]
+    if parts is not None:
+        out = []
+        for x in parts:
+            one = _from_xs(x.simplify(0.005)) if not x.is_empty() else None
+            out.append(one if one is not None else Sketch())
+        parts = out
+    return sk, parts, warnings
+
+
+def _place_xs(spec: ShapeSpec, outline: Sketch, split: bool):
+    """Placement and clipping on Clipper cross-sections: (content xs or None, [part xs] or None, warnings)."""
     import manifold3d as m
 
-    base, warnings = content_sketch(spec)
-    if base is None:
-        return None, warnings
+    base_xs, warnings = content_xs(spec)
+    if base_xs is None or base_xs.is_empty():
+        return None, None, list(warnings)
     warnings = list(warnings)
     ckey = _content_key(spec)
-    base_xs = _cached(("content_xs",) + ckey, lambda: _sketch_xs(base))
-    bb = base.bounding_box()
+    bx0, by0, bx1, by1 = base_xs.bounds()
+    bw, bh = bx1 - bx0, by1 - by0
     obb = outline.bounding_box()
     # text is fitted to a wide box, icons to a square one
     if spec.shape == "outline":                               # plate was grown around the content
         box_w = box_h = max(obb.size.X, obb.size.Y) - 2 * OUTLINE_BORDER
-    elif spec.content == "text" or bb.size.X > 1.4 * bb.size.Y:     # text and wide logos: use the width
+    elif spec.content == "text" or bw > 1.4 * bh:             # text and wide logos: use the width
         box_w, box_h = obb.size.X * 0.78, obb.size.Y * 0.5
     else:
         box_w = box_h = min(obb.size.X, obb.size.Y) * 0.72
     pct = min(max(spec.scale_pct, 20.0), MAX_SCALE_PCT) / 100.0
     if spec.shape == "outline":
         pct = 1.0
-    s = min(box_w / bb.size.X, box_h / bb.size.Y) * pct
+    s = min(box_w / bw, box_h / bh) * pct
     if spec.shape == "outline":                               # exactly the scale outline_shape used
-        s = outline_params(spec, base, effective_size(spec))[0]
+        s = outline_params(spec, base_xs, effective_size(spec))[0]
     rot = max(-180.0, min(180.0, spec.rotation))
     lim = max(obb.size.X, obb.size.Y) / 2
     ox, oy = max(-lim, min(lim, spec.offset_x)), max(-lim, min(lim, spec.offset_y))
@@ -504,17 +614,18 @@ def place_content(spec: ShapeSpec, outline: Sketch, layers: list | None = None):
         if _hugs(spec):
             sx, sy = switch_spot(spec, effective_size(spec))
             ox, oy = -sx, -sy
-    bc = bb.center()
+    bcx, bcy = (bx0 + bx1) / 2, (by0 + by1) / 2
+    layers = content_layers_xs(spec) if split else None
 
     def place(x, k):
-        return x.scale((k, k)).translate((-bc.X * k, -bc.Y * k)).rotate(rot).translate((ox, oy))
+        return x.scale((k, k)).translate((-bcx * k, -bcy * k)).rotate(rot).translate((ox, oy))
 
     outer = _to_xs(outline)
     if outer is None:
-        return None, warnings + ["הצורה קטנה מדי לתוכן. / shape too small for content."]
+        return None, None, warnings + ["הצורה קטנה מדי לתוכן. / shape too small for content."]
     inside = outer.offset(-EDGE_MARGIN, m.JoinType.Round, circular_segments=40)
     if inside.is_empty():
-        return None, warnings + ["הצורה קטנה מדי לתוכן. / shape too small for content."]
+        return None, None, warnings + ["הצורה קטנה מדי לתוכן. / shape too small for content."]
     if spec.scale_ref == "max" and spec.shape != "outline":
         # 100 % = the largest size whose every part stays EDGE_MARGIN inside the edge (with this rotation
         # and position), found by bisection; the customer's % is a share of that
@@ -560,7 +671,8 @@ def place_content(spec: ShapeSpec, outline: Sketch, layers: list | None = None):
 
 def _finish(spec, xs, inside, warnings, layers, ckey, place):
     """Placed content (cross-section) made printable and clipped to the button; the colour layers
-    placed the same way when given."""
+    (cross-sections in the content frame) placed the same way when given.
+    Returns (content xs or None, [layer xs] or None, warnings)."""
     if spec.content == "svg":                     # pictures / logos: printable as they come
         xs, fixes = _printable_drawing(xs)
         warnings += fixes
@@ -568,18 +680,45 @@ def _finish(spec, xs, inside, warnings, layers, ckey, place):
     clipped = (xs ^ inside).simplify(0.005)
     area1 = clipped.area()
     if area1 < 0.5:
-        return None, warnings + ["העיצוב יצא מחוץ לצורה. / content is outside the shape."]
+        return None, None, warnings + ["העיצוב יצא מחוץ לצורה. / content is outside the shape."]
     if area1 < area0 * 0.99:                                   # only when moved off the shape
         warnings.append("חלק מהעיצוב יוצא מהצורה — הזיזו אותו חזרה למרכז. / part of the content is off the shape.")
     detail = _xs_detail(clipped)
     if detail < 0.8 and spec.content != "svg":                 # pictures were already thickened
         warnings.append(f"פרט דק ({detail:.2f} מ\"מ) — ייתכן שלא יודפס היטב; הגדילו את התוכן. / thin detail {detail:.2f} mm.")
     if layers is not None:
-        return _split_layers(layers, ckey, place, clipped), warnings
-    sk = _from_xs(clipped)
-    if sk is None:
-        return None, warnings + ["העיצוב יצא מחוץ לצורה. / content is outside the shape."]
-    return sk, warnings
+        return clipped, _split_layers(layers, ckey, place, clipped), warnings
+    return clipped, None, warnings
+
+
+class _Touch:
+    """How much of a small region lies on each colour layer, fast: every layer is split into its pieces
+    once, and a query only intersects the pieces whose boxes meet the region (not the whole layer)."""
+
+    def __init__(self, xs: list):
+        import numpy as np
+
+        self.pieces, boxes, owner = [], [], []
+        for k, x in enumerate(xs):
+            if x.is_empty():
+                continue
+            for pc in x.decompose():
+                self.pieces.append(pc)
+                boxes.append(pc.bounds())
+                owner.append(k)
+        self.boxes = np.array(boxes, dtype=float).reshape(-1, 4)
+        self.owner = np.array(owner, dtype=int)
+
+    def areas(self, q) -> dict:
+        x0, y0, x1, y1 = q.bounds()
+        b = self.boxes
+        hit = (b[:, 0] <= x1) & (b[:, 2] >= x0) & (b[:, 1] <= y1) & (b[:, 3] >= y0)
+        out: dict = {}
+        for j in hit.nonzero()[0]:
+            a = (q ^ self.pieces[j]).area()
+            if a > 0:
+                out[int(self.owner[j])] = out.get(int(self.owner[j]), 0.0) + a
+        return out
 
 
 def _split_layers(layers: list, ckey: tuple, place, content) -> list:
@@ -587,40 +726,47 @@ def _split_layers(layers: list, ckey: tuple, place, content) -> list:
     pocket: what the content gained (thickened lines) goes to the layer it touches most."""
     import manifold3d as m
 
-    xs = []
-    for i, lay in enumerate(layers):
-        lx = _cached(("layer_xs", i) + ckey, lambda: _sketch_xs(lay)) if lay.faces() else None
-        xs.append((place(lx) ^ content) if lx is not None else m.CrossSection())
+    xs = [(place(lx) ^ content) if lx is not None and not lx.is_empty() else m.CrossSection()
+          for lx in layers]
     covered = m.CrossSection.batch_boolean(xs, m.OpType.Add) if xs else m.CrossSection()
+    touch = _Touch(xs)
+    add: dict = {}
     for piece in (content - covered).decompose():
         if piece.area() < 1e-4:
             continue
-        near = piece.offset(0.15, m.JoinType.Round, circular_segments=12)
-        best = max(range(len(xs)), key=lambda k: (near ^ xs[k]).area())
-        xs[best] = xs[best] + piece
+        near = touch.areas(piece.offset(0.15, m.JoinType.Round, circular_segments=12))
+        best = max(near, key=near.get) if near else max(range(len(xs)), key=lambda k: xs[k].area())
+        add.setdefault(best, []).append(piece)
+    for k, pcs in add.items():
+        xs[k] = m.CrossSection.batch_boolean([xs[k]] + pcs, m.OpType.Add)
     # a colour line thinner than one printed line on the drawing's OUTER edge (the dark rim a picture's
     # soft edge leaves around a white border) is not part of the design: it joins the colour it lies
     # against. Lines inside the drawing (an outline around a paw) are part of it and stay as drawn.
     r = MIN_COLOUR_LINE / 2
     jt = m.JoinType.Round
     edge = content - content.offset(-0.3, jt, circular_segments=16)          # the drawing's outer rim
+    edge_t = _Touch([edge])
     for i in range(len(xs)):
         if xs[i].is_empty():
             continue
         thin = xs[i] - xs[i].offset(-r, jt, circular_segments=16).offset(r, jt, circular_segments=16)
-        for piece in thin.decompose():
-            if piece.area() < 1e-4:
+        pieces = [pc for pc in thin.decompose() if pc.area() >= 1e-4]
+        if not pieces:
+            continue
+        others = _Touch([x if k != i else m.CrossSection() for k, x in enumerate(xs)])
+        moved: dict = {}
+        for piece in pieces:
+            if edge_t.areas(piece).get(0, 0.0) <= 0.3 * piece.area():
                 continue
-            others = [k for k in range(len(xs)) if k != i and not xs[k].is_empty()]
-            on_edge = (piece ^ edge).area() > 0.3 * piece.area()
-            if on_edge:
-                near = piece.offset(0.15, jt, circular_segments=12)
-                touch = {k: (near ^ xs[k]).area() for k in others}
-                if not touch or max(touch.values()) <= 1e-6:
-                    continue
-                k = max(touch, key=touch.get)
-                xs[k] = xs[k] + piece
-                xs[i] = xs[i] - piece
+            near = others.areas(piece.offset(0.15, jt, circular_segments=12))
+            if not near or max(near.values()) <= 1e-6:
+                continue
+            moved.setdefault(max(near, key=near.get), []).append(piece)
+        if moved:
+            gone = [pc for pcs in moved.values() for pc in pcs]
+            xs[i] = xs[i] - m.CrossSection.batch_boolean(gone, m.OpType.Add)
+            for k, pcs in moved.items():
+                xs[k] = m.CrossSection.batch_boolean([xs[k]] + pcs, m.OpType.Add)
     # what moving pieces between colours leaves: crumbs and hair-thin slivers - no geometry can be made
     # of them (degenerate faces), and they would not print anyway
     eps = 0.01
@@ -629,11 +775,7 @@ def _split_layers(layers: list, ckey: tuple, place, content) -> list:
             continue
         x = xs[i].offset(-eps, m.JoinType.Miter).offset(eps, m.JoinType.Miter)
         xs[i] = m.CrossSection.compose([pc for pc in x.decompose() if pc.area() > 0.005]) if not x.is_empty() else x
-    out = []
-    for x in xs:
-        sk = _from_xs(x.simplify(0.005)) if not x.is_empty() else None
-        out.append(sk if sk is not None else Sketch())
-    return out
+    return xs
 
 
 MIN_COLOUR_LINE = 0.45   # mm: a colour line thinner than this joins the colour next to it (one nozzle line)
@@ -648,10 +790,11 @@ def outline_params(spec: ShapeSpec, base: Sketch, size: float) -> tuple[float, f
     """(content scale, border, closing) of a custom shape. The border grows with the letters (about a
     sixth of a line's height, 1.6-3.2 mm) so the clicker looks the same at every size, and the closing
     fills the gaps between letters and lines into one smooth piece."""
-    bb = base.bounding_box()
-    longest = max(bb.size.X, bb.size.Y)
+    x0, y0, x1, y1 = _span(base)
+    sx, sy = x1 - x0, y1 - y0
+    longest = max(sx, sy)
     n = max(1, len([ln for ln in spec.text.splitlines() if ln.strip()])) if spec.content == "text" else 1
-    unit_h = bb.size.Y / n if spec.content == "text" else min(bb.size.X, bb.size.Y) * 0.6
+    unit_h = sy / n if spec.content == "text" else min(sx, sy) * 0.6
     wg = SHAPE_CLICKER.wall + SHAPE_CLICKER.gap
     if spec.content == "svg" and not spec.with_text and spec.scale_ref == "max":
         # a picture / logo is one piece already: the button follows it EDGE_MARGIN away (no room lost
@@ -684,16 +827,11 @@ def _switch_spot(spec: ShapeSpec, size: float) -> tuple[float, float]:
 
     if not _hugs(spec):
         return 0.0, 0.0
-    base, _ = content_sketch(spec)
-    if base is None:
-        return 0.0, 0.0
-    k, border, _ = outline_params(spec, base, size)
-    sk = Sketch(base.scale(k).faces())
-    bb = sk.bounding_box()
-    sk = Pos(-bb.center().X, -bb.center().Y) * (Rot(0, 0, max(-180.0, min(180.0, spec.rotation))) * sk)
-    xs = _to_xs(sk)
+    xs = _scaled_content(spec, size)
     if xs is None:
         return 0.0, 0.0
+    xs = _outer(xs)
+    _, border, _ = outline_params(spec, content_xs(spec)[0], size)
     grown = xs.offset(border, m.JoinType.Round, circular_segments=32)        # the button, about
     wg = SHAPE_CLICKER.wall + SHAPE_CLICKER.gap
     foot = BODY_FOOTPRINT - 2 * wg
@@ -725,24 +863,33 @@ def _switch_spot(spec: ShapeSpec, size: float) -> tuple[float, float]:
     return (best[1], best[2]) if best else (0.0, 0.0)
 
 
+def _scaled_content(spec: ShapeSpec, size: float):
+    """The content at the custom shape's scale, rotated, its box centred on the origin (cross-section)."""
+    base, _ = content_xs(spec)
+    if base is None or base.is_empty():
+        return None
+    k = outline_params(spec, base, size)[0]
+    xs = base.scale((k, k))
+    x0, y0, x1, y1 = xs.bounds()
+    return xs.rotate(max(-180.0, min(180.0, spec.rotation))).translate((-(x0 + x1) / 2, -(y0 + y1) / 2))
+
+
 def outline_shape(spec: ShapeSpec, size: float) -> tuple[Sketch, list[str]]:
     """Base outline that follows the content's contour (and always covers the switch body), `size` mm."""
-    base, warnings = content_sketch(spec)
-    if base is None:
+    base, warnings = content_xs(spec)
+    if base is None or base.is_empty():
         return Sketch() + Circle(size / 2), warnings + ["אין תוכן לצורת המתאר — הוצג עיגול. / no content: circle used."]
-    k, border, closing = outline_params(spec, base, size)
-    sk = Sketch(base.scale(k).faces())
-    bb = sk.bounding_box()
-    sk = Pos(-bb.center().X, -bb.center().Y) * (Rot(0, 0, max(-180.0, min(180.0, spec.rotation))) * sk)
+    _, border, closing = outline_params(spec, base, size)
+    xs = _outer(_scaled_content(spec, size))
     # 2-D growth with Clipper (manifold3d): always terminates, unlike OCC offsets on complex glyphs
     wg = SHAPE_CLICKER.wall + SHAPE_CLICKER.gap
     foot = BODY_FOOTPRINT - 2 * wg
     if _hugs(spec):
         sx, sy = switch_spot(spec, size)
-        sk = Pos(-sx, -sy) * sk                  # the switch (origin) where it fits inside the figure
-        button = _grow_outline(sk, border, foot, closing=closing, smooth=False)
+        xs = xs.translate((-sx, -sy))            # the switch (origin) where it fits inside the figure
+        button = _grow_outline(xs, border, foot, closing=closing, smooth=False)
     else:
-        button = _grow_outline(sk, border, foot, closing=closing)
+        button = _grow_outline(xs, border, foot, closing=closing)
     plate = inset(button, -wg) if button is not None else None       # the base: the button + wall + gap
     if plate is None:
         return Sketch() + Circle(size / 2), warnings + ["לא ניתן לבנות מתאר — הוצג עיגול. / outline failed: circle used."]
@@ -789,6 +936,9 @@ def _to_xs(sk: Sketch):
     import manifold3d as m
     import numpy as np
 
+    known = _XS_OF.get(id(sk))                  # made by _from_xs: its own polygons, exactly
+    if known is not None and known[0] is sk:
+        return _outer(known[1])
     loops = []
     for f in sk.faces():                        # every contour counter-clockwise, so NonZero = union
         lp = _wire_points(f.outer_wire(), 0.2)
@@ -812,13 +962,15 @@ def _grow_outline(sk: Sketch, border: float, foot: float, closing: float, smooth
     closing that bridges gaps between letters / lines and rounds inner corners. Holes are filled."""
     import manifold3d as m
 
-    xs = _to_xs(sk)
-    if xs is None:
+    xs = sk if hasattr(sk, "bounds") else _to_xs(sk)
+    if xs is None or xs.is_empty():
         return None
+    base = xs
     sq = (foot - 2 * border) / 2                # grown by `border` below, it covers the body footprint
     xs = xs + m.CrossSection.square((2 * sq, 2 * sq), center=True)
     xs = xs.offset(border + closing, m.JoinType.Round, circular_segments=40)
     xs = xs.offset(-closing, m.JoinType.Round, circular_segments=40)
+    xs = _one_piece(xs, closing)
     if not smooth:                             # a picture's outline: exactly the figure, border away
         return _from_xs(xs.simplify(0.03))
     # smooth, even contour: an opening rounds off the bumps that letter tops and candle tips push out
@@ -828,11 +980,27 @@ def _grow_outline(sk: Sketch, border: float, foot: float, closing: float, smooth
     soft = xs.offset(-smooth, m.JoinType.Round, circular_segments=40).offset(smooth, m.JoinType.Round,
                                                                              circular_segments=40)
     bridge = 2.5 * border                      # the margin is bridged across the gaps between letters too
-    keep = _to_xs(sk).offset(max(border * 0.75, EDGE_MARGIN + 0.1) + bridge, m.JoinType.Round,
+    keep = base.offset(max(border * 0.75, EDGE_MARGIN + 0.1) + bridge, m.JoinType.Round,
                              circular_segments=40).offset(-bridge, m.JoinType.Round, circular_segments=40)
     xs = (soft + keep).offset(border * 0.3, m.JoinType.Round, circular_segments=40).offset(
         -border * 0.3, m.JoinType.Round, circular_segments=40).simplify(0.05)
     return _from_xs(xs)
+
+
+def _one_piece(xs, closing: float):
+    """A clicker is one piece: parts of the drawing that stand apart are joined to the rest - first by
+    bridging wider gaps (a growing closing), at last by the hull around them."""
+    import manifold3d as m
+
+    for k in (2.0, 3.0, 5.0, 8.0):
+        if len(xs.decompose()) <= 1:
+            return xs
+        r = max(closing, 0.5) * k
+        xs = xs.offset(r, m.JoinType.Round, circular_segments=40).offset(-r, m.JoinType.Round,
+                                                                         circular_segments=40)
+    if len(xs.decompose()) <= 1:
+        return xs
+    return xs + xs.hull()
 
 
 def _from_xs(xs) -> Sketch | None:
@@ -872,7 +1040,16 @@ def _from_xs(xs) -> Sketch | None:
             faces += sk.faces()
         else:
             faces.append(f if f.normal_at().Z > 0 else -f)
-    return Sketch(faces) if faces else None
+    if not faces:
+        return None
+    sk = Sketch(faces)
+    while len(_XS_OF) >= 400:                   # the polygons it was made of (no sampling back)
+        _XS_OF.pop(next(iter(_XS_OF)))
+    _XS_OF[id(sk)] = (sk, xs)
+    return sk
+
+
+_XS_OF: dict = {}
 
 
 def effective_size(spec: ShapeSpec) -> float:
@@ -890,11 +1067,11 @@ def effective_size(spec: ShapeSpec) -> float:
 
 
 def _content_bb(spec: ShapeSpec):
-    sk, _ = content_sketch(spec)
-    if sk is None:
+    xs, _ = content_xs(spec)
+    if xs is None or xs.is_empty():
         return None
-    bb = sk.bounding_box()
-    return bb.size.X, bb.size.Y
+    x0, y0, x1, y1 = xs.bounds()
+    return x1 - x0, y1 - y0
 
 
 def _content_key(spec: ShapeSpec) -> tuple:
@@ -986,30 +1163,74 @@ def part_colours(spec: ShapeSpec, kinds: list) -> list:
 
 def _strip_colours(r):
     button, inlays, warnings = r
-    return button, [x for _, x in inlays], warnings, PLACED_FIT[0]
+    return button, inlays, warnings, PLACED_FIT[0]
+
+
+def _inlay_colours(spec: ShapeSpec, n: int) -> list:
+    """The filament of each colour part (index = the part's index in content_layers_xs)."""
+    if spec.content == "svg" and len(spec.svg_layers) > 1:
+        return list(spec.layer_colors) + [spec.content_color] * n
+    if n > 1:
+        return part_colours(spec, [kind for kind, _ in content_parts(spec)[0]]) + [spec.content_color] * n
+    return [spec.content_color] * max(n, 1)
+
+
+def _manifold(mesh):
+    import manifold3d as m
+    import numpy as np
+
+    return m.Manifold(m.Mesh(vert_properties=np.ascontiguousarray(mesh.vertices, dtype=np.float32),
+                             tri_verts=np.ascontiguousarray(mesh.faces, dtype=np.uint32)))
+
+
+def _mesh(man):
+    import numpy as np
+
+    from ..export.mesh import Mesh
+
+    mm = man.to_mesh()
+    return Mesh(np.asarray(mm.vert_properties, dtype=np.float64)[:, :3].copy(),
+                np.asarray(mm.tri_verts, dtype=np.int64).copy())
+
+
+def content_inlay_meshes(spec: ShapeSpec, style, outline: Sketch, button, button_mesh):
+    """The quick-preview twin of content_inlays: the same placed 2-D content (one _place_xs), extruded
+    and cut as meshes (manifold3d) instead of CAD solids - milliseconds instead of seconds for a picture
+    with hundreds of holes. (button mesh with the pocket, [(part index, inlay mesh)], warnings, fit)."""
+    import manifold3d as m
+
+    btn = inset(outline, SHAPE_CLICKER.wall + SHAPE_CLICKER.gap)
+    xs, parts, warnings = _place_xs(spec, btn, split=True)
+    fit = PLACED_FIT[0]
+    if xs is None:
+        return button_mesh, [], warnings, fit
+    z = style.height - INLAY_DEPTH
+    bman = _manifold(button_mesh)
+    if bman.status() != m.Error.NoError:
+        raise ValueError("preview mesh")
+    cut = bman - m.Manifold.extrude(xs, INLAY_DEPTH + 0.5).translate((0, 0, z))
+    layers = parts if parts is not None else [xs]
+    inlays = []
+    for i, x in enumerate(layers):
+        x = x.simplify(0.005) if not x.is_empty() else x
+        if x.is_empty() or x.area() <= 0:
+            continue
+        inlays.append((i, _mesh(m.Manifold.extrude(x, INLAY_DEPTH).translate((0, 0, z)))))
+    return _mesh(cut), inlays, warnings, fit
 
 
 def content_inlays(spec: ShapeSpec, style, outline: Sketch, button):
     """(button with the pocket, [(colour, inlay solid)], warnings). A multi-colour SVG gives one inlay
     per colour layer (the same placement for all); everything else one inlay in content_color."""
     btn = inset(outline, SHAPE_CLICKER.wall + SHAPE_CLICKER.gap)
-    content, warnings = place_content(spec, btn)
+    content, placed, warnings = place_all(spec, btn)
     fit = PLACED_FIT[0]
     if content is None:
         return button, [], warnings
     h = style.height
-    parts = [(spec.content_color, content)]
-    if spec.content == "svg" and len(spec.svg_layers) > 1:
-        layers, _ = svg_layer_sketches(spec)
-        placed, _ = place_content(spec, btn, layers)
-        cols = list(spec.layer_colors) + [spec.content_color] * len(placed)
-        parts = [(cols[i], lay) for i, lay in enumerate(placed) if lay.faces()]
-    else:
-        pieces, _ = content_parts(spec)
-        if len(pieces) > 1:                  # picture and text lines: each its own inlay (own colour)
-            placed, _ = place_content(spec, btn, [x for _, x in pieces])
-            cols = part_colours(spec, [kind for kind, _ in pieces])
-            parts = [(cols[i], lay) for i, lay in enumerate(placed) if lay.faces()]
+    parts = [(0, content)]
+    if placed is not None:                   # colour layers / picture and text lines: each its own inlay
+        parts = [(i, lay) for i, lay in enumerate(placed) if lay.faces()]
     inlays = [(c, Pos(0, 0, h - INLAY_DEPTH) * extrude(x, INLAY_DEPTH)) for c, x in parts]
     cut = button - Pos(0, 0, h - INLAY_DEPTH) * extrude(content, INLAY_DEPTH + 0.5)
     solids = cut.solids()
@@ -1147,6 +1368,20 @@ def _placed(obj, dx: float, dy: float, dz: float):
     return moved
 
 
+def _placed_mesh(mesh, dx: float, dy: float, dz: float):
+    """A mesh moved into the assembly, cached per mesh (identity checked) - the viewer reuses it."""
+    from ..export.mesh import Mesh
+
+    k = ("placed_mesh", id(mesh), dx, dy, dz)
+    hit = _CACHE.get(k)
+    if hit is not None and hit[0] is mesh:
+        return hit[1]
+    moved = Mesh(mesh.vertices + (dx, dy, dz), mesh.faces)
+    _cached(k, lambda: None)
+    _CACHE[k] = (mesh, moved)
+    return moved
+
+
 def _shape_key(spec: ShapeSpec) -> tuple:
     """Everything the outline depends on."""
     if spec.shape != "outline":
@@ -1155,7 +1390,7 @@ def _shape_key(spec: ShapeSpec) -> tuple:
 
 
 
-def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
+def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False, fast: bool = False):
     """BuildResult with base + button + inlay. Same consumers as every clicker (preview, validation,
     Bambu export). The regular body, the outline, the base and the plain button are cached, so a
     change of content or colour only recomputes the inlay."""
@@ -1190,15 +1425,23 @@ def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
         # the inlay depends on the geometry only (not on colours): a colour change reuses it
         ikey = ("inlay",) + key + _content_key(spec) + (round(spec.scale_pct, 2), round(spec.offset_x, 2),
                                                         round(spec.offset_y, 2), round(spec.rotation, 2))
-        plate, solids, warns, fit = _cached(ikey, lambda: _strip_colours(content_inlays(spec, res.style, outline, button)))
+        plate_mesh = None
+        if fast and spec.content != "none":
+            from ..export.mesh import tessellate
+
+            bmesh = _cached(("button_mesh",) + key, lambda: tessellate(button))
+            try:
+                plate_mesh, solids, warns, fit = _cached(("fast",) + ikey, lambda: content_inlay_meshes(
+                    spec, res.style, outline, button, bmesh))
+                plate = button
+            except ValueError:                   # no quick route for this one: build the solids
+                fast = False
+        if not fast or spec.content == "none":
+            fast = False
+            plate, solids, warns, fit = _cached(ikey, lambda: _strip_colours(content_inlays(spec, res.style, outline, button)))
         res.fitted_scale_pct = fit if spec.shape != "outline" else None
-        if len(solids) > 1 and spec.content == "svg" and len(spec.svg_layers) > 1:
-            cols = list(spec.layer_colors) + [spec.content_color] * len(solids)
-        elif len(solids) > 1:
-            cols = part_colours(spec, [kind for kind, _ in content_parts(spec)[0]]) + [spec.content_color] * len(solids)
-        else:
-            cols = [spec.content_color]
-        inlays = [(cols[i], x) for i, x in enumerate(solids)]
+        cols = _inlay_colours(spec, max((i for i, _ in solids), default=0) + 1)
+        inlays = [(cols[i] if i < len(cols) else spec.content_color, x) for i, x in solids]
         base, base_text = _cached(("base", spec.keychain, spec.keychain_side, round(spec.keychain_offset, 2), spec.bottom_text,
                                    spec.bottom_font_path) + key,
                                   lambda: shaped_base(spec, outline, body_part.solid, mech.body, dx, dy, rim))
@@ -1211,6 +1454,17 @@ def build_shape_clicker(spec: ShapeSpec, fonts=None, switches: bool = False):
         res.parts.append(Part("base_text", "base_text", base_text, spec.bottom_color, group="body"))
     tag = cap_part.group
     res.parts = [pt for pt in res.parts if pt.role not in ("cap", "legend")]
+    if fast:                                     # quick preview: the meshes are the parts
+        res.parts.append(Part(f"{tag}_cap", "cap", _placed(button, dx, dy, dz), spec.plate_color,
+                              cap_part.key_id, group=tag, local=button, envelope=_placed(button, dx, dy, dz),
+                              mesh=_placed_mesh(plate_mesh, dx, dy, dz),
+                              fast=True))
+        for i, (colour, inlay) in enumerate(inlays):
+            res.parts.append(Part(f"{tag}_legend" + (f"_{i + 1}" if i else ""), "legend", None, colour,
+                                  cap_part.key_id, group=tag,
+                                  mesh=_placed_mesh(inlay, dx, dy, dz), fast=True))
+        res.fast = True
+        return res
     res.parts.append(Part(f"{tag}_cap", "cap", _placed(plate, dx, dy, dz),
                           spec.plate_color, cap_part.key_id, group=tag, local=plate,
                           envelope=_placed(button, dx, dy, dz)))

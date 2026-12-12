@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field
 
 from build123d import Pos
 
-from ..export.mesh import mesh_health
+from ..export.mesh import Mesh, mesh_health
 from ..geometry.builder import BuildResult, part_mesh
 from ..geometry.lettering import MIN_MARGIN
 
@@ -17,12 +17,37 @@ _VALID: dict[int, tuple[object, bool, int]] = {}
 
 
 def _zmax(solid) -> float:
+    if isinstance(solid, Mesh):                    # a mesh (quick preview part)
+        return float(solid.vertices[:, 2].max())
     hit = _VALID.get(("z", id(solid)))
     if hit is not None and hit[0] is solid:
         return hit[1]
-    z = solid.bounding_box().max.Z
+    # the plain (non-optimal) box: 200x faster than bounding_box() on lettering, off by the shape's
+    # tolerance only (~1e-5 mm, removed with the box's gap) - far below the 1e-4 mm flush check
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+
+    box = Bnd_Box()
+    BRepBndLib.Add_s(solid.wrapped, box, False)
+    z = box.CornerMax().Z() - box.GetGap()
     _VALID[("z", id(solid))] = (solid, z, 0)
     return z
+
+
+def _mesh_state(mesh) -> dict:
+    """mesh_health of a quick-preview part, plus how many of its islands are tiny (cached per mesh)."""
+    hit = _VALID.get(("mesh", id(mesh)))
+    if hit is not None and hit[0] is mesh:
+        return hit[1]
+    import trimesh
+
+    tm = trimesh.Trimesh(mesh.vertices, mesh.faces, process=False)
+    bodies = tm.split(only_watertight=False)
+    st = {"watertight": bool(tm.is_watertight), "winding_consistent": bool(tm.is_winding_consistent),
+          "volume": float(tm.volume), "bodies": len(bodies),
+          "tiny": sum(1 for b in bodies if abs(b.volume) < 0.5)}
+    _VALID[("mesh", id(mesh))] = (mesh, st, 0)
+    return st
 
 
 def _solid_state(solid) -> tuple[bool, int]:
@@ -154,7 +179,7 @@ def validate(res: BuildResult, mesh_checks: bool = True) -> ValidationReport:
     if p.lettering.mode == "flush":
         for leg in (pt for pt in res.parts if pt.role == "legend"):
             cap = next(pt for pt in res.parts if pt.role == "cap" and pt.group == leg.group)
-            dz = abs(_zmax(leg.solid) - _zmax(cap.solid))
+            dz = abs(_zmax(leg.mesh if leg.fast else leg.solid) - _zmax(cap.mesh if cap.fast else cap.solid))
             rep.add(f"{leg.group} flush", OK if dz < 1e-4 else ERROR, f"legend top vs cap top Δ={dz:.5f} mm")
 
     # --- colours ---------------------------------------------------------------
@@ -164,6 +189,15 @@ def validate(res: BuildResult, mesh_checks: bool = True) -> ValidationReport:
 
     # --- solids & meshes ---------------------------------------------------------
     for pt in res.printable_parts():
+        if pt.fast:                                # quick preview: the mesh is the part - check it
+            h = _mesh_state(pt.mesh)
+            valid, nsol = h["watertight"] and h["winding_consistent"] and h["volume"] > 0, h["bodies"]
+            islands_ok = nsol >= 1 if pt.role in ("legend", "base_text") else nsol == 1
+            if not valid or not islands_ok:
+                rep.add(f"{pt.name} mesh", ERROR, f"watertight={h['watertight']} bodies={nsol}")
+            elif pt.role == "legend" and h["tiny"]:
+                rep.add(f"{pt.name} detail", WARN, f"{h['tiny']} island(s) under 0.5 mm³ may not print")
+            continue
         valid, nsol = _solid_state(pt.solid)
         # a legend may have several islands (i, j, ה, ק ...) - each sits in its own pocket
         islands_ok = nsol >= 1 if pt.role in ("legend", "base_text") else nsol == 1

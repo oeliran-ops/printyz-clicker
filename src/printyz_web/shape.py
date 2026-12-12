@@ -352,6 +352,31 @@ def _absorb_rim(labels, mask, width: int = 3):
     return out
 
 
+def _drop_strays(mask):
+    """Small specks standing apart from the drawing (dust, a watermark, a frame corner left in the
+    picture) are not part of it: a piece under 3 % of the drawing that lies farther than 3 % of the
+    picture's size from every bigger piece goes. Dots that belong (the dot of an i, a period) are near."""
+    import numpy as np
+    from scipy import ndimage
+
+    labels, n = ndimage.label(mask)
+    if n < 2:
+        return mask
+    areas = ndimage.sum(mask, labels, index=np.arange(1, n + 1))
+    total = areas.sum()
+    far = max(4, round(0.03 * max(mask.shape)))
+    big = np.isin(labels, 1 + np.nonzero(areas >= 0.03 * total)[0])
+    if not big.any():
+        return mask
+    dist = ndimage.distance_transform_edt(~big)
+    keep = mask.copy()
+    for k in np.nonzero(areas < 0.03 * total)[0]:
+        part = labels == k + 1
+        if dist[part].min() > far:
+            keep[part] = False
+    return keep
+
+
 def _background(rgb):
     """The picture's background: pixels close to the corners' colour AND connected to the picture's edge
     (a flood fill from outside). A dark figure on a dark background keeps its own dark parts - only
@@ -363,9 +388,20 @@ def _background(rgb):
                               rgb[-4:, :4].reshape(-1, 3), rgb[-4:, -4:].reshape(-1, 3)])
     bg = np.median(corners, axis=0)
     near = np.sqrt(((_lab(rgb) - _lab(bg)) ** 2).sum(-1)) < 14.0
-    labels, _ = ndimage.label(near)
+    # the fill must not slip through a thin, slightly broken line into a white area inside the figure
+    # (a name label, a shirt): gaps of a few pixels are closed first (erosion), the outside found, and
+    # then grown back to the figure's edge by the same few pixels only
+    r = max(2, round(min(rgb.shape[:2]) / 300))
+    disk = ndimage.generate_binary_structure(2, 1)
+    core = ndimage.binary_erosion(near, disk, iterations=r, border_value=1)
+    labels, _ = ndimage.label(core)
     edge = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
-    return np.isin(labels, edge[edge > 0])
+    outside = np.isin(labels, edge[edge > 0])
+    if not outside.any():                         # a tiny picture: the plain flood fill
+        labels, _ = ndimage.label(near)
+        edge = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
+        return np.isin(labels, edge[edge > 0])
+    return ndimage.binary_dilation(outside, disk, iterations=r + 1) & near
 
 
 def _de2000(lab1, lab2) -> float:
@@ -509,10 +545,13 @@ def _colour_plan(svg: str, stock: list[tuple[str, str]], limit: int):
     span = (total ** 0.5) or 1.0                       # size of the drawing
 
     pinned = {_rgb(h) for _, h in stock if _rgb(h)}     # colours the customer painted: never debris
+    # a picture traced here already has only its real colours (fringes were dropped when tracing): its
+    # thin lines - the black outline of a cartoon - are part of the drawing, never debris
+    traced = root.get("data-pz-picture") == "1"
 
     def debris(c):
         a, ln = by_rgb[c]
-        return c not in pinned and a < total * MINOR_COLOUR_SHARE and 2 * a / max(ln, 1e-9) < span * DEBRIS_WIDTH
+        return not traced and c not in pinned and a < total * MINOR_COLOUR_SHARE and 2 * a / max(ln, 1e-9) < span * DEBRIS_WIDTH
 
     real = [c for c in by_rgb if not debris(c)] or [max(by_rgb, key=lambda c: by_rgb[c][0])]
     own = [c if c in real else min(real, key=lambda r: dist(c, r)) for _, c, _, _ in shapes]
@@ -547,14 +586,16 @@ def _colour_plan(svg: str, stock: list[tuple[str, str]], limit: int):
 
 def _layer_xs(layer_svg: str):
     """A colour layer as a Clipper cross-section in the SVG's own units (y flipped, transforms applied)."""
-    from printyz_clicker.geometry.shape_clicker import _sketch_xs
-    from printyz_clicker.geometry.symbols import svg_sketch
+    from printyz_clicker.geometry.symbols import svg_xs
 
     with tempfile.TemporaryDirectory() as td:
         f = Path(td) / "layer.svg"
         f.write_text(layer_svg, encoding="utf-8")
-        sk, _ = svg_sketch(str(f), normalise=False)
-    return _sketch_xs(sk) if sk.faces() else None
+        try:
+            xs, _ = svg_xs(str(f))
+        except Exception:  # noqa: BLE001 - an empty layer
+            return None
+    return xs if not xs.is_empty() else None
 
 
 def bake_colours(svg: str, stock: list[tuple[str, str]], limit: int, colours: list[str]) -> str:
@@ -704,6 +745,16 @@ def _luma(hex_: str) -> float:
     return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
 
 
+def _volume(pt) -> float:
+    import numpy as np
+
+    if pt.solid is not None:
+        return pt.solid.volume
+    v, f = pt.mesh.vertices, pt.mesh.faces                    # quick preview part: from its mesh
+    a, b, c = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
+    return float(abs((a * np.cross(b, c)).sum()) / 6.0)
+
+
 def auto_plate(res, spec, policy: CustomerPolicy) -> None:
     """Button colour by contrast: a dark drawing gets a light button, a light drawing a dark one (the
     lightest / darkest filament in stock); without a drawing the button is light. Only the cap part's
@@ -716,7 +767,7 @@ def auto_plate(res, spec, policy: CustomerPolicy) -> None:
     light, dark = max(stock, key=_luma), min(stock, key=_luma)
     legends = [pt for pt in res.parts if pt.role == "legend"]
     if legends:
-        vol = [max(pt.solid.volume, 1e-6) for pt in legends]          # same depth: volume ~ area
+        vol = [max(_volume(pt), 1e-6) for pt in legends]              # same depth: volume ~ area
         lum = sum(v * _luma(pt.color) for v, pt in zip(vol, legends)) / sum(vol)
         pick = light if lum < 0.35 else dark
     else:
@@ -838,7 +889,7 @@ def sanitize(data: dict, policy: CustomerPolicy, lib: list[dict]):
     return spec, svg, errors
 
 
-def _build(spec, svg: str, switches: bool = False):
+def _build(spec, svg: str, switches: bool = False, fast: bool = False):
     from printyz_clicker.geometry.shape_clicker import build_shape_clicker
 
     from printyz_clicker.geometry.shape_clicker import effective_size
@@ -855,13 +906,13 @@ def _build(spec, svg: str, switches: bool = False):
                 spec.svg_layers.append(str(lf))
             try:
                 spec.size = effective_size(spec)
-                return build_shape_clicker(spec, fonts(), switches=switches)
+                return build_shape_clicker(spec, fonts(), switches=switches, fast=fast)
             except Exception as e:  # noqa: BLE001 - SvgImportError and OCC failures on odd files
                 return _Failed(str(e).split(" / ")[0])
             finally:
                 spec.svg_layers = texts
     spec.size = effective_size(spec)
-    return build_shape_clicker(spec, fonts(), switches=switches)
+    return build_shape_clicker(spec, fonts(), switches=switches, fast=fast)
 
 
 class _Failed:
@@ -879,7 +930,7 @@ def preview(data: dict, policy_d: dict, pricing_d: dict, lib: list[dict]) -> dic
     if errors:
         out["price"], out["price_lines"] = shape_price(spec.size, pricing_d)
         return out
-    res = _build(spec, svg, switches=bool(data.get("show_switch")))
+    res = _build(spec, svg, switches=bool(data.get("show_switch")), fast=True)
     out["size"] = spec.size
     out["scale_pct"] = getattr(res, "fitted_scale_pct", None)       # the design size that fits
     out["price"], out["price_lines"] = shape_price(spec.size, pricing_d)
@@ -1064,6 +1115,8 @@ def trace_mask(mask, simplify: float = 0.25, min_area: float = 24.0, smooth: flo
 IMAGE_PX = 800              # pictures are traced at this size (longer side): fine curves and details
 IMAGE_SAME_DE = 22.0       # Lab distance under which two picture colours are one colour (black and its
                            # grey shading highlights, a colour and its shadows)
+IMAGE_SAME_CHROMA = 10.0   # ...but only if their tint differs less than this (Lab a/b): white and a pale
+                           # beige, or grey and a pale blue, are close in lightness yet different colours
 IMAGE_BLEND_DE = 12.0      # a colour this close to the line between two others is an edge blend
 IMAGE_MIN_SHARE = 0.03     # a picture colour covering less of the drawing joins the nearest colour
 
@@ -1082,16 +1135,24 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False, p
     px = _lab(px_rgb)               # all distances in Lab: they follow how different colours LOOK
     rng = np.random.default_rng(0)
     sample = px[rng.choice(len(px), min(len(px), 20000), replace=False)]
-    centres = [sample[0]]
     # start with more groups than wanted: grey edge shades get their own groups (and are dropped as
-    # fringes) instead of swallowing a small distinct colour such as a collar; then merge down to k
-    for _ in range(1, k + 3):                               # k-means++ start, deterministic
+    # fringes) instead of swallowing a small distinct colour such as a collar; then merge down to k.
+    # The start: the picture's colour PEAKS (the flat colours that cover areas - white AND a pale skin
+    # tone both), then the colours farthest from those (a small distinct patch); never only extremes,
+    # which would spend every group on dark edge shades and leave white and beige in one
+    centres = _colour_peaks(sample, k + 3)
+    while len(centres) < k + 3:
         d = np.min([((sample - c) ** 2).sum(1) for c in centres], axis=0)
         centres.append(sample[int(np.argmax(d))])
     c = np.array(centres)
     for _ in range(15):
         lab = np.argmin(((sample[:, None, :] - c[None]) ** 2).sum(2), axis=1)
         c = np.array([sample[lab == i].mean(0) if (lab == i).any() else c[i] for i in range(len(c))])
+
+    def same(a, b) -> bool:
+        """Two centres are shades of ONE colour: close overall and of the same tint."""
+        return (np.linalg.norm(c[a] - c[b]) < IMAGE_SAME_DE
+                and np.linalg.norm(c[a][1:] - c[b][1:]) < IMAGE_SAME_CHROMA)
 
     def assign(c):
         """Each pixel to its colour. A pixel far from every colour but on the way between two of them (the
@@ -1181,8 +1242,8 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False, p
             break
         if prefer:
             pairs = [(np.linalg.norm(c[a] - c[b]), a, b) for a in range(len(c)) for b in range(a + 1, len(c))]
-            dup = min(pairs) if pairs else None
-            if dup and dup[0] < IMAGE_SAME_DE:               # the same colour (shades of it) twice
+            dup = next(((d, a, b) for d, a, b in sorted(pairs) if same(a, b)), None)
+            if dup:                                          # the same colour (shades of it) twice
                 c = np.delete(c, dup[2], axis=0)
                 continue
             if len(c) > 1 and share.min() < 0.004:           # scattered noise
@@ -1197,8 +1258,8 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False, p
                 continue
             break
         pairs = [(np.linalg.norm(c[a] - c[b]), a, b) for a in range(len(c)) for b in range(a + 1, len(c))]
-        close = min(pairs) if pairs else None
-        if close and close[0] < IMAGE_SAME_DE:
+        close = next(((d, a, b) for d, a, b in sorted(pairs) if same(a, b)), None)
+        if close:
             _, a, b = close
             c[a] = (c[a] * share[a] + c[b] * share[b]) / max(share[a] + share[b], 1e-9)
             c = np.delete(c, b, axis=0)
@@ -1234,6 +1295,25 @@ def _picture_colours(rgb, mask, k: int = MAX_SVG_COLOURS, exact: bool = False, p
         top = inv.reshape(-1) == int(np.argmax(counts))
         c_rgb.append(px_rgb[sel][top].mean(0))
     return np.array(c_rgb), labels
+
+
+def _colour_peaks(px, n: int, share: float = 0.01, apart: float = 10.0) -> list:
+    """Up to n flat colours of a picture (Lab pixels): the fullest cells of a coarse Lab histogram, each
+    at least `apart` from the ones taken, each covering at least `share` of the pixels."""
+    import numpy as np
+
+    cell = np.floor(px / 6.0).astype(np.int32)
+    keys, inv, counts = np.unique(cell, axis=0, return_inverse=True, return_counts=True)
+    inv = inv.reshape(-1)
+    order = np.argsort(-counts)
+    out: list = []
+    for j in order:
+        if counts[j] < share * len(px) or len(out) >= n:
+            break
+        centre = px[inv == j].mean(0)
+        if all(np.linalg.norm(centre - c) >= apart for c in out):
+            out.append(centre)
+    return out
 
 
 def _lab(rgb):
@@ -1283,8 +1363,9 @@ def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]]
         mask = ~_background(rgb)
     if invert:
         mask = ~mask
+    mask = _drop_strays(mask)
     if mask.mean() < 0.005:
-        raise ValueError("לא נמצא ציור בתמונה. נסו תמונה עם רקע אחיד או שקוף, או לחצו על 'הפוך צבעים'.")
+        raise ValueError("לא נמצא ציור בתמונה. נסו תמונה של ציור על רקע אחיד או שקוף.")
     limit = max(1, min(MAX_SVG_COLOURS, limit))
     pal = [h for _, h in (stock or []) if _rgb(h)]
     # smooth photo noise a little before deciding colours (edges stay sharp with a median)
@@ -1293,11 +1374,12 @@ def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]]
     # layer and gets its own filament later, so the result stays as close to the picture as possible
     # by default 3 colours (detail), or 4 when the picture really has 4 different colours
     real = len(_picture_colours(rgb, mask, limit)[0])
-    if want:
+    if want:                                   # the customer's count; `detected` stays the picture's own
         centres, labels = _picture_colours(rgb, mask, min(want, limit), exact=True)
+        real = len(_picture_colours(rgb, mask, min(limit, 4 if real >= 4 else 3), prefer=True)[0])
     else:
         centres, labels = _picture_colours(rgb, mask, min(limit, 4 if real >= 4 else 3), prefer=True)
-    detected = len(centres)
+    detected = real if want else len(centres)
     # tidy the colour map: a 3x3 majority filter removes single stray pixels on colour edges
     lab_img = Image.fromarray((labels + 1).astype(np.uint8)).filter(ImageFilter.ModeFilter(3))
     labels = np.asarray(lab_img).astype(np.int16) - 1
@@ -1323,7 +1405,8 @@ def image_to_svg(data: bytes, invert: bool = False, stock: list[tuple[str, str]]
     if pieces > 600:
         raise ValueError("התמונה מורכבת מדי להדפסה גם אחרי פישוט אוטומטי. נסו ציור פשוט יותר.")
     h, w = mask.shape
-    svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">{"".join(paths)}</svg>'
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" data-pz-picture="1" viewBox="0 0 {w} {h}">'
+           f'{"".join(paths)}</svg>')
     check_drawing(svg)
     layers = svg_color_layers(svg, stock, limit) if stock else [("", svg)]
     colours = [c for c, _ in layers] if len(layers) > 1 else []
@@ -1351,41 +1434,31 @@ MIN_LINE = 0.05            # mm: only lines that are practically zero are refuse
 def check_drawing(svg: str) -> dict:
     """Raise ValueError (with the reason, in Hebrew) if a drawing will not print well; else a summary.
     Used for uploaded pictures and SVG files BEFORE they are accepted."""
-    from printyz_clicker.geometry.symbols import svg_sketch
+    import math
+
+    from printyz_clicker.geometry.symbols import svg_xs
 
     with tempfile.TemporaryDirectory() as td:
         f = Path(td) / "d.svg"
         f.write_text(svg, encoding="utf-8")
         try:
-            sk, _ = svg_sketch(str(f))
+            xs, _ = svg_xs(str(f), normalise=True)
         except Exception as e:  # noqa: BLE001
             raise ValueError("לא הצלחנו לקרוא את הציור: " + str(e).split(" / ")[0]) from e
-    k = CHECK_SIZE / 10.0                                     # svg_sketch normalises to a 10-unit box
-    # small problems are fixed automatically, nothing essential changes: a damaged piece is repaired
-    # (or left out when it is a speck), specks and hair-thin slivers do not count - they are left out
-    # when the clicker is built
-    faces, total = [], sum(x.area for x in sk.faces()) or 1.0
-    for x in sk.faces():
-        if not x.is_valid:
-            try:
-                x = x.fix()
-            except Exception:  # noqa: BLE001
-                pass
-        if x.is_valid:
-            faces.append(x)
-        elif x.area / total > 0.02:
-            raise ValueError("הציור מכיל צורות פגומות שלא ניתן להדפיס. נסו קובץ אחר.")
+    k = CHECK_SIZE / 10.0                                     # normalised to a 10-unit box
+    # specks and hair-thin slivers do not count - they are left out when the clicker is built
+    faces = [x for x in xs.decompose() if x.area() > 0]
     if not faces:
         raise ValueError("לא נמצאו צורות מלאות בקובץ.")
 
     def width(x):
-        per = sum(e.length for e in x.edges())
-        return 2 * x.area / per * k if per > 0 else 0.0
+        per = sum(math.dist(p[i], p[(i + 1) % len(p)]) for p in x.to_polygons() for i in range(len(p)))
+        return 2 * x.area() / per * k if per > 0 else 0.0
 
-    real = [x for x in faces if x.area * k * k >= 1.0 and width(x) >= MIN_LINE]
+    real = [x for x in faces if x.area() * k * k >= 1.0 and width(x) >= MIN_LINE]
     if not real:
         raise ValueError("הציור מורכב רק מנקודות או קווים זעירים שלא יודפסו. נסו ציור עם צורות גדולות יותר.")
-    if sum(x.area for x in real) < 0.9 * sum(x.area for x in faces):      # more than specks would be lost
+    if sum(x.area() for x in real) < 0.9 * sum(x.area() for x in faces):  # more than specks would be lost
         thin = min(width(x) for x in faces)
         raise ValueError(f"יש בציור קווים דקים מאוד ({thin:.1f} מ\"מ בגודל הדפסה רגיל) – דקים מדי גם לעיבוי אוטומטי. "
                          "נסו ציור עם קווים עבים יותר.")

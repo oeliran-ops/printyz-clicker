@@ -43,7 +43,9 @@ function forget(key) {
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden) saveDesign(); });
 window.addEventListener("pagehide", () => saveDesign());
+let resetting = false;                            // "new design": nothing may save the old one again
 function saveDesign() {
+  if (resetting) return;
   keep(STORE, JSON.stringify({ ...state, step: currentStep, t: Date.now() }));
 }
 function loadDesign() {
@@ -100,34 +102,45 @@ function update() {
 // ------------------------------------------------------------------ undo: one step back per change
 // The steps are kept for this visit (sessionStorage); undo puts the previous design back and redraws
 // the page from it.
-const UNDO = "printyz.clicker.undo.v1";
+const UNDO = "printyz.clicker.undo.v1", REDO = "printyz.clicker.redo.v1";
 let committed = null, lastPush = 0;
-function undoStack() { try { return JSON.parse(sessionStorage.getItem(UNDO) || "[]"); } catch (e) { return []; } }
+function stack(key) { try { return JSON.parse(sessionStorage.getItem(key) || "[]"); } catch (e) { return []; } }
+function setStack(key, st) { try { sessionStorage.setItem(key, JSON.stringify(st.slice(-60))); } catch (e) { /* full */ } }
+function undoStack() { return stack(UNDO); }
+function undoButtons() {
+  $("#undo").disabled = !stack(UNDO).length;
+  $("#redo").disabled = !stack(REDO).length;
+}
 function remember() {
   const now = JSON.stringify(state);
   if (committed !== null && now !== committed) {
     const st = undoStack();
     if (Date.now() - lastPush > 900 || !st.length) st.push(committed);   // typing = one step
     lastPush = Date.now();
-    try { sessionStorage.setItem(UNDO, JSON.stringify(st.slice(-60))); } catch (e) { /* full */ }
+    setStack(UNDO, st);
+    setStack(REDO, []);                              // a new change: what was undone is gone
   }
   committed = now;
-  $("#undo").disabled = !undoStack().length;
+  undoButtons();
 }
-$("#undo").addEventListener("click", () => {
-  const st = undoStack();
-  if (!st.length) return;
-  const prev = JSON.parse(st.pop());
-  try { sessionStorage.setItem(UNDO, JSON.stringify(st)); } catch (e) { /* ignore */ }
+function travel(fromKey, toKey, note) {             // undo: UNDO -> REDO; redo: the other way
+  const from = stack(fromKey);
+  if (!from.length) return;
+  const to = stack(toKey);
+  to.push(JSON.stringify(state));
+  const prev = JSON.parse(from.pop());
+  setStack(fromKey, from); setStack(toKey, to);
   Object.assign(state, prev, { colors: { ...prev.colors }, keychain: { ...prev.keychain },
     layout: { ...prev.layout }, extras: [...(prev.extras || [])] });
-  committed = JSON.stringify(state);
-  $("#undo").disabled = !st.length;
+  committed = JSON.stringify(state); lastPush = 0;
+  undoButtons();
   renderControls();
   saveDesign();
   clearTimeout(timer); requestPreview();
-  toast("↶ השינוי האחרון בוטל");
-});
+  toast(note);
+}
+$("#undo").addEventListener("click", () => travel(UNDO, REDO, "↶ השינוי האחרון בוטל"));
+$("#redo").addEventListener("click", () => travel(REDO, UNDO, "↷ השינוי הוחזר"));
 function toast(text) {
   const t = $("#toast");
   if (!t) return;
@@ -359,11 +372,12 @@ async function init() {
   $("#size").addEventListener("input", (e) => { state.size_pct = +e.target.value; $("#size-out").textContent = `${e.target.value}%`; update(); });
   $("#reset-design").addEventListener("click", () => {
     if (!confirm("להתחיל עיצוב חדש? העיצוב הנוכחי יימחק.")) return;
-    try { forget(STORE); sessionStorage.removeItem(UNDO); } catch (e) { /* ignore */ }
+    resetting = true;                                // leaving the page must not save it again
+    try { forget(STORE); sessionStorage.removeItem(UNDO); sessionStorage.removeItem(REDO); } catch (e) { /* ignore */ }
     location.reload();
   });
   committed = JSON.stringify(state);
-  $("#undo").disabled = !undoStack().length;
+  undoButtons();
   go(currentStep);
   update();
 }

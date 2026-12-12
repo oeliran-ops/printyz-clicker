@@ -67,6 +67,9 @@ class Part:
     mesh: object = None       # exact mesh override (textured body); same frame as `solid`
     envelope: object = None   # a solid that contains this part (e.g. a shape button before its inlay
                               # pocket): collision checks may use it, it changes less often
+    fast: bool = False        # quick preview build: `mesh` IS the part (made straight from the same
+                              # 2-D geometry); `solid` is only its envelope (or None). Orders and
+                              # exports always build the full solids.
 
 
 def part_mesh(part: "Part", tol: float | None = None, ang: float | None = None):

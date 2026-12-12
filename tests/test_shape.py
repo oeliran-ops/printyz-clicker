@@ -308,3 +308,39 @@ def test_picture_in_a_custom_shape_hugs_the_edge():
                       for v in x.outer_wire().positions([i / 400 for i in range(400)])])
         d = np.array([np.min(np.hypot(C[:, 0] - x, C[:, 1] - y)) for x, y in E])
         assert d.min() > EDGE_MARGIN - 0.15 and np.median(d) < EDGE_MARGIN + 0.2 and d.max() < EDGE_MARGIN + 1.0
+
+
+@pytest.mark.slow
+def test_quick_preview_has_exactly_the_order_geometry():
+    """The preview builds the inlays as meshes straight from the placed 2-D content (fast); the order
+    builds CAD solids. Both are the same clicker: every part has the same volume, all checks pass."""
+    import trimesh
+
+    from printyz_clicker.geometry.builder import part_mesh
+    from printyz_clicker.geometry.shape_clicker import ShapeSpec, build_shape_clicker
+    from printyz_clicker.validation.checks import validate
+
+    for spec in (ShapeSpec(shape="heart", size=50, content="icon", icon="star", with_text=True, text="אבא"),
+                 ShapeSpec(shape="outline", size=50, content="text", text="Printyz")):
+        vols = []
+        for fast in (True, False):
+            res = build_shape_clicker(spec, fast=fast)
+            assert res.ok and not validate(res, mesh_checks=False).errors
+            parts = [p for p in res.parts if p.role in ("cap", "legend")]
+            assert all(p.fast == fast for p in parts)
+            vols.append([round(trimesh.Trimesh(part_mesh(p).vertices, part_mesh(p).faces, process=False).volume, 1)
+                         for p in parts])
+        assert vols[0] == pytest.approx(vols[1], rel=0.01)
+
+
+def test_custom_shape_outline_is_one_piece_even_with_parts_far_apart(tmp_path):
+    """A logo whose parts stand far apart still gives ONE button outline (a clicker is one piece)."""
+    from printyz_clicker.geometry.shape_clicker import ShapeSpec, plate_outline
+
+    f = tmp_path / "apart.svg"
+    f.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+                 '<rect x="30" y="30" width="40" height="40"/><rect x="0" y="0" width="6" height="6"/>'
+                 '<rect x="94" y="94" width="6" height="6"/></svg>')
+    spec = ShapeSpec(shape="outline", size=50, content="svg", svg_path=str(f), scale_ref="max")
+    outline, _ = plate_outline(spec)
+    assert len(outline.faces()) == 1

@@ -45,7 +45,9 @@ function forget(key) {
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden) saveDesign(); });
 window.addEventListener("pagehide", () => saveDesign());
+let resetting = false;                            // "new design": nothing may save the old one again
 function saveDesign() {
+  if (resetting) return;
   keep(STORE, JSON.stringify({ ...state, step: currentStep, t: Date.now() }));
 }
 function loadDesign() {
@@ -84,10 +86,14 @@ function restoreDesign(d) {                      // everything checked against t
   if (typeof d.iconCat === "string") state.iconCat = d.iconCat;
 }
 
-// ------------------------------------------------------------------ undo: one step back per change
-const history = [];
+// ------------------------------------------------------------------ undo / redo: one step per change
+const history = [], future = [];
 let committed = null, lastPush = 0;
 function snapshot() { const { iconCat, ...rest } = state; return JSON.stringify(rest); }
+function undoButtons() {
+  $("#undo").disabled = !history.length;
+  $("#redo").disabled = !future.length;
+}
 function remember() {
   const now = snapshot();
   if (committed !== null && now !== committed) {
@@ -95,20 +101,25 @@ function remember() {
     if (Date.now() - lastPush > 900 || !history.length) history.push(committed);
     lastPush = Date.now();
     if (history.length > 60) history.shift();
+    future.length = 0;                               // a new change: what was undone is gone
   }
   committed = now;
-  $("#undo").disabled = !history.length;
+  undoButtons();
 }
-$("#undo").addEventListener("click", () => {
-  if (!history.length) return;
-  const prev = JSON.parse(history.pop());
+function travel(from, to, note) {                   // undo: history -> future; redo: the other way
+  if (!from.length) return;
+  to.push(snapshot());
+  const prev = JSON.parse(from.pop());
+  for (const k of Object.keys(state)) if (k !== "iconCat" && !(k in prev)) delete state[k];
   Object.assign(state, prev, { colors: { ...prev.colors }, keychain: { ...prev.keychain } });
   committed = snapshot(); lastPush = 0;
-  $("#undo").disabled = !history.length;
+  undoButtons();
   renderAll();
   update(true, false);
-  toast("↶ השינוי האחרון בוטל");
-});
+  toast(note);
+}
+$("#undo").addEventListener("click", () => travel(history, future, "↶ השינוי האחרון בוטל"));
+$("#redo").addEventListener("click", () => travel(future, history, "↷ השינוי הוחזר"));
 
 // ------------------------------------------------------------------ 3D view
 const viewer = createViewer($("#view"), $$(".views button"));
@@ -315,7 +326,10 @@ function renderContent() {
   $("#c-none").hidden = c !== "none";
   $("#img-name").textContent = c === "image" && state.svgName ? `תמונה: ${state.svgName}` : "";
   $("#svg-name").textContent = c === "svg" && state.svgName ? `קובץ: ${state.svgName}` : "";
-  if (c !== "image") { $("#img-preview").hidden = true; $("#img-invert").hidden = true; }
+  // the traced picture as it will print: shown for the picture in the design (after undo / redo too)
+  const pv = c === "image" ? previews.get(state.svg) : null;
+  if (pv) $("#img-preview").src = pv;
+  $("#img-preview").hidden = !pv;
   $("#tab-font").hidden = !(c === "text" || c === "icon_text");
   $("#pos-box").hidden = c === "none";
 }
@@ -387,7 +401,7 @@ function renderColorCount() {
   const current = Math.max(1, state.layerColors.length || 1);
   const items = Array.from({ length: top }, (_, i) => i + 1);
   optionGroup($("#color-count"), items, current, (n) => pickColorCount(n),
-    (n) => (n === 1 ? "צבע אחד" : `${n} צבעים`) + (n === real ? " (כמו בקובץ)" : ""));
+    (n) => (n === 1 ? "צבע אחד" : `${n} צבעים`) + (n === real ? (isImage ? " (כמו בתמונה)" : " (כמו בקובץ)") : ""));
   $("#count-note").textContent = isImage
     ? `בתמונה זוהו ${real === 1 ? "צבע אחד" : real + " צבעים"}. יותר צבעים = יותר פרטים, פחות צבעים = ציור פשוט יותר.`
     : (real > 1 ? "אפשר לאחד צבעים: הצבעים הקטנים מצטרפים לצבע הקרוב אליהם." : "בקובץ יש צבע אחד.");
@@ -395,7 +409,7 @@ function renderColorCount() {
 async function pickColorCount(n) {
   state.colorCount = n;
   if (state.svgSource === "image") {
-    if (!lastImage && !state.imageId) { showMessages(["כדי לשנות את מספר הצבעים של תמונה, העלו אותה שוב במסך 'עיצוב'."], []); renderColorCount(); return; }
+    if (!state.imageId) { showMessages(["כדי לשנות את מספר הצבעים של תמונה, העלו אותה שוב במסך 'עיצוב'."], []); renderColorCount(); return; }
     $("#count-box").classList.add("busy");
     try { await traceImage(); } finally { $("#count-box").classList.remove("busy"); }
     renderColorCount();
@@ -735,22 +749,23 @@ $("#order-form").addEventListener("submit", async (ev) => {
 });
 
 // ------------------------------------------------------------------ uploads (checked by the server first)
-let lastImage = null, inverted = false;
-async function traceImage() {
+const previews = new Map();                         // traced drawing -> its print preview (this visit)
+async function traceImage(file = null) {
   const fd = new FormData();
-  if (lastImage) fd.append("file", lastImage); else fd.append("image_id", state.imageId);   // traced again, no upload
-  fd.append("invert", inverted ? "1" : ""); fd.append("color_count", String(state.colorCount || ""));
+  // a new picture is uploaded; otherwise the design's own picture is traced again (also after undo)
+  if (file) fd.append("file", file); else fd.append("image_id", state.imageId);
+  fd.append("color_count", String(state.colorCount || ""));
   $("#busy").classList.add("on");
   try {
     const r = await fetch("/api/shape/image", { method: "POST", body: fd });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || "שגיאה");
-    state.svg = data.svg; state.svgName = lastImage ? lastImage.name : state.svgName; state.svgSource = "image";
+    state.svg = data.svg; state.svgName = file ? file.name : state.svgName; state.svgSource = "image";
     state.layerColors = data.colors || []; state.imageId = data.image_id || state.imageId;
     state.detected = data.detected || 1;
-    $("#img-preview").src = data.preview; $("#img-preview").hidden = false;
-    $("#img-invert").hidden = false;
-    renderContent(); $("#img-preview").hidden = false; $("#img-invert").hidden = false;
+    previews.set(state.svg, data.preview);
+    if (previews.size > 40) previews.delete(previews.keys().next().value);
+    renderContent();
     renderLayerColors(); update(true);
     const n = Math.max(1, state.layerColors.length);
     const msg = state.colorCount && state.colorCount > n
@@ -767,16 +782,10 @@ function takeImage(file) {
   if (!file) return;
   if (!/^image\/(png|jpeg|webp)$/.test(file.type)) { showMessages(["אפשר להעלות תמונה מסוג PNG, JPG או WEBP."], []); return; }
   if (file.size > 6 * 1024 * 1024) { showMessages(["התמונה גדולה מדי (עד 6MB)."], []); return; }
-  lastImage = file; inverted = false; $("#img-invert").setAttribute("aria-pressed", "false");
   state.colorCount = 0;                                     // a new picture: its own colours first
-  traceImage();
+  traceImage(file);
 }
 $("#img-file").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; takeImage(f); });
-$("#img-invert").addEventListener("click", () => {
-  if (!lastImage && !state.imageId) return;
-  inverted = !inverted; $("#img-invert").setAttribute("aria-pressed", String(inverted));
-  traceImage();
-});
 $("#svg-file").addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; takeSvg(f); });
 async function takeSvg(file) {
   if (!file) return;
@@ -851,6 +860,7 @@ async function init() {
   $("#tab-keychain").hidden = !cfg.keychain;
   $("#reset-design").addEventListener("click", () => {
     if (!confirm("להתחיל עיצוב חדש? העיצוב הנוכחי יימחק.")) return;
+    resetting = true;                                // leaving the page must not save it again
     try { forget(STORE); } catch (e) { /* ignore */ }
     location.reload();
   });

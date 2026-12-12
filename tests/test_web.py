@@ -998,3 +998,67 @@ def test_design_fills_the_shape_up_to_1_2_mm_from_its_edge(client):
     gap = min(np.min(np.hypot(E[:, 0] - x, E[:, 1] - y)) for x, y in C)
     assert EDGE_MARGIN - 0.1 < gap < EDGE_MARGIN + 0.3
     assert sh.project_dict(spec, svg)["spec"]["scale_ref"] == "max"     # kept with the order
+
+
+def _cartoon_with_label(gap: int = 0) -> bytes:
+    """A cartoon like a name sticker: pale skin, a white shirt and a white name label with blue letters,
+    all outlined in thin black lines, on a white background. `gap` px: a break in the label's border."""
+    import io
+
+    from PIL import Image, ImageDraw
+
+    im = Image.new("RGB", (900, 1100), "white")
+    d = ImageDraw.Draw(im)
+    d.ellipse((250, 80, 650, 520), fill=(229, 206, 173), outline=(30, 30, 30), width=5)    # head (skin)
+    d.rounded_rectangle((150, 480, 750, 900), 80, fill=(242, 242, 242), outline=(30, 30, 30), width=5)
+    d.ellipse((360, 250, 400, 290), fill=(30, 30, 30))                                    # eyes
+    d.ellipse((500, 250, 540, 290), fill=(30, 30, 30))
+    d.rounded_rectangle((200, 880, 700, 1040), 70, fill=(242, 242, 242), outline=(30, 30, 30), width=5)
+    for x in range(260, 640, 90):                                                         # "letters"
+        d.rectangle((x, 920, x + 55, 1000), fill=(50, 90, 210))
+    if gap:
+        d.rectangle((440, 1034, 440 + gap, 1041), fill="white")
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def test_white_and_pale_skin_are_two_colours_and_the_label_stays():
+    """White (shirt, name label) and a pale skin tone are close in lightness but different colours: the
+    picture keeps both; the white label inside the figure is part of it, not background."""
+    import numpy as np
+    from PIL import Image
+
+    from printyz_web import shape as sh
+    from printyz_web.palette import STANDARD_PALETTE
+
+    r = sh.image_to_svg(_cartoon_with_label(), False, list(STANDARD_PALETTE), 4)
+    assert set(r["colors"]) == {"#F5DEB3", "#F2F2F2", "#2B2B2B", "#1E5BD8"} and r["detected"] == 4
+    rgb = np.asarray(Image.open(__import__("io").BytesIO(_cartoon_with_label())).convert("RGB")).astype(np.int16)
+    assert not sh._background(rgb)[960, 230]                  # inside the label (between its edge and a letter)
+
+
+def test_background_does_not_leak_through_a_small_gap_in_a_line():
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    from printyz_web import shape as sh
+
+    rgb = np.asarray(Image.open(io.BytesIO(_cartoon_with_label(gap=4))).convert("RGB")).astype(np.int16)
+    bg = sh._background(rgb)
+    assert bg[5, 5] and not bg[960, 230] and not bg[1010, 450]   # outside yes; label inside no
+
+
+def test_a_stray_speck_far_from_the_drawing_is_left_out():
+    import numpy as np
+
+    from printyz_web.shape import _drop_strays
+
+    m = np.zeros((400, 400), bool)
+    m[100:300, 100:300] = True                    # the drawing
+    m[10:16, 380:386] = True                      # a speck in the corner (dust, a frame's corner)
+    m[305:309, 198:202] = True                    # a dot just under the drawing (like the dot of an i)
+    out = _drop_strays(m)
+    assert out[150, 150] and not out[12, 382] and out[306, 200]
