@@ -1,28 +1,5 @@
 {% extends "admin/_base.html" %}
-{% block title %}הזמנה #{{ o.id }} — {{ site }}<script>
-// "Save as": choose the file name and the folder (Chrome / Edge). Other browsers download normally.
-document.querySelectorAll("a.saveas").forEach((a) => a.addEventListener("click", async (ev) => {
-  if (!window.showSaveFilePicker) return;
-  ev.preventDefault();
-  const label = a.textContent;
-  try {
-    const handle = await showSaveFilePicker({ suggestedName: a.dataset.name,
-      types: [{ description: a.dataset.type === "3mf" ? "Bambu Studio 3MF" : "PRINTYZ order",
-                accept: { "application/octet-stream": ["." + a.dataset.type] } }] });
-    a.textContent = "מכין את הקובץ…";
-    const r = await fetch(a.href);
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    const w = await handle.createWritable();
-    await w.write(await r.blob()); await w.close();
-    a.textContent = "✓ נשמר";
-    setTimeout(() => { a.textContent = label; }, 2500);
-  } catch (e) {
-    a.textContent = label;
-    if (e.name !== "AbortError") alert("השמירה נכשלה: " + e.message);
-  }
-}));
-</script>
-{% endblock %}
+{% block title %}הזמנה #{{ o.id }} — {{ site }}{% endblock %}
 {% block admin %}
 <h1>הזמנה #{{ o.num }} <span class="muted" style="font-size:.6em">{{ o.ref }}</span> <span class="badge {{ o.status }}">{{ o.status_label }}</span></h1>
 <div class="cards" style="align-items:start">
@@ -109,7 +86,11 @@ document.querySelectorAll("a.saveas").forEach((a) => a.addEventListener("click",
                 accept: { "application/octet-stream": ["." + a.dataset.type] } }] });
     a.textContent = "מכין את הקובץ…";
     const r = await fetch(a.href);
-    if (!r.ok) throw new Error("HTTP " + r.status);
+    if (!r.ok) {
+      let why = "HTTP " + r.status;
+      try { why = (await r.json()).detail || why; } catch (err) { /* not JSON */ }
+      throw new Error(why);
+    }
     const w = await handle.createWritable();
     await w.write(await r.blob()); await w.close();
     a.textContent = "✓ נשמר";

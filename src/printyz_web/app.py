@@ -634,7 +634,15 @@ def create_app(settings: Settings | None = None, workers: ProcessPoolExecutor | 
             raise HTTPException(404)
         f = bambu_file(oid)
         if not f.exists():
-            await in_pool(engine.export_bambu, o["project"], str(f))
+            try:
+                await in_pool(engine.export_bambu, o["project"], str(f))
+            except Exception as e:  # noqa: BLE001 - the owner sees why, the order stays as it is
+                f.unlink(missing_ok=True)
+                import logging
+
+                logging.getLogger("printyz").exception("bambu export failed for order %s", oid)
+                return JSONResponse({"detail": "לא הצלחנו לבנות את קובץ ההדפסה: " + str(e).split(" / ")[0][:200]},
+                                    status_code=500)
         name = bambu_name(o)
         return FileResponse(f, filename=name, media_type="application/vnd.ms-package.3dmanufacturing-3dmodel+xml")
 

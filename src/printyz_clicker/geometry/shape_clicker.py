@@ -677,7 +677,7 @@ def _finish(spec, xs, inside, warnings, layers, ckey, place):
         xs, fixes = _printable_drawing(xs)
         warnings += fixes
     area0 = xs.area()
-    clipped = (xs ^ inside).simplify(0.005)
+    clipped = _no_spikes((xs ^ inside).simplify(0.005))
     area1 = clipped.area()
     if area1 < 0.5:
         return None, None, warnings + ["העיצוב יצא מחוץ לצורה. / content is outside the shape."]
@@ -752,6 +752,21 @@ def _thicken_lines(xs: list, content) -> list:
     return xs
 
 
+def _no_spikes(xs, eps: float = 0.01):
+    """The content without zero-width spikes and hair-thin slits (what clipping a traced drawing can
+    leave at a sharp tip): the pocket cut into the button would get a zero-area face there, which no
+    slicer mesh can be made of. eps mm - nothing that prints changes."""
+    import manifold3d as m
+
+    if xs.is_empty():
+        return xs
+    out = xs.offset(-eps, m.JoinType.Miter).offset(eps, m.JoinType.Miter)     # spikes and slivers
+    out = out.offset(eps, m.JoinType.Miter).offset(-eps, m.JoinType.Miter)    # hair-thin slits
+    out = out.offset(-0.002, m.JoinType.Miter).offset(0.0015, m.JoinType.Miter)      # no figure-8 pinches
+    out = m.CrossSection.compose([pc for pc in out.decompose() if pc.area() > 0.005]) if not out.is_empty() else out
+    return out.simplify(0.005)
+
+
 def _split_layers(layers: list, ckey: tuple, place, content) -> list:
     """The colour layers placed like the content and cut to it, so together they fill exactly the
     pocket: what the content gained (thickened lines) goes to the layer it touches most."""
@@ -804,7 +819,9 @@ def _split_layers(layers: list, ckey: tuple, place, content) -> list:
     for i in range(len(xs)):
         if xs[i].is_empty():
             continue
-        x = xs[i].offset(-eps, m.JoinType.Miter).offset(eps, m.JoinType.Miter)
+        # (grown back a hair less than shrunk: two lobes that touched at one point stay apart, so no
+        # piece is pinched into a figure 8 - that point would make its mesh non-manifold)
+        x = xs[i].offset(-eps, m.JoinType.Miter).offset(eps * 0.85, m.JoinType.Miter)
         xs[i] = m.CrossSection.compose([pc for pc in x.decompose() if pc.area() > 0.005]) if not x.is_empty() else x
     return xs
 

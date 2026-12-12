@@ -362,3 +362,29 @@ def test_hugging_shape_grows_until_the_switch_fits_inside_the_figure(tmp_path):
     outline, _ = plate_outline(spec)
     bb = outline.bounding_box()
     assert bb.size.Y > 2.5 * bb.size.X * 0.9 and len(outline.faces()) == 1     # still the tall figure
+
+
+def test_islands_touching_at_one_point_still_give_closed_meshes():
+    """Two pieces of one colour that touch at an edge or a point are meshed apart (not welded there):
+    every island stays a closed, manifold mesh - the slicer file is valid."""
+    from build123d import Box, Compound, Pos
+
+    from printyz_clicker.export.mesh import mesh_health, tessellate
+
+    two = Compound([Box(2, 2, 1), Pos(2, 2, 0) * Box(2, 2, 1)])        # touching along one edge
+    h = mesh_health(tessellate(two))
+    assert h["watertight"] and h["bodies"] == 2
+
+
+def test_spikes_and_pinches_are_removed_before_the_pocket_is_cut():
+    import manifold3d as m
+
+    from printyz_clicker.geometry.shape_clicker import _no_spikes
+
+    sq = m.CrossSection.square((10, 10))
+    spike = m.CrossSection([[(10, 4.999), (14, 5.0), (10, 5.001)]])               # a zero-width tip
+    pinch = m.CrossSection.square((10, 10)).translate((10, 10))                    # touches at a point
+    out = _no_spikes(sq + spike + pinch)
+    x0, y0, x1, y1 = (sq + spike).bounds()
+    assert out.bounds()[2] <= 20.01 and len(out.decompose()) == 2
+    assert abs(out.area() - 200) < 0.2
